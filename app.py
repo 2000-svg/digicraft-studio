@@ -9,6 +9,10 @@ import json
 import struct
 import base64
 import random
+import hashlib
+import hmac
+import secrets
+import html as html_lib
 import smtplib
 from email.message import EmailMessage
 import re
@@ -43,13 +47,81 @@ RETENTION_SECONDS = 7 * 24 * 3600  # 7 ימים
 os.makedirs(HISTORY_DIR, exist_ok=True)
 
 
+# ------------------------------------------
+# אבטחה: הצפנת סיסמאות, הגבלת ניסיונות ו-escaping
+# ------------------------------------------
+ADMIN_USERNAME = os.environ.get("ADMIN_USERNAME", "mai").strip().lower()
+ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "mai@digicraft.studio").strip().lower()
+RESERVED_USERNAMES = {"guest", "admin", "אורח"}
+RESET_CODE_TTL_SECONDS = 15 * 60
+RESET_CODE_MAX_TRIES = 5
+LOGIN_MAX_FAILURES = 5
+LOGIN_LOCK_SECONDS = 15 * 60
+_failed_logins = {}
+
+
+def esc(value):
+    """מנטרל HTML בכל טקסט שמגיע ממשתמש לפני שהוא מוצג בדף."""
+    return html_lib.escape(str(value if value is not None else ""))
+
+
+def hash_password(password):
+    salt = secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), 200_000).hex()
+    return f"pbkdf2_sha256${salt}${digest}"
+
+
+def is_hashed(stored):
+    return isinstance(stored, str) and stored.startswith("pbkdf2_sha256$")
+
+
+def verify_password(password, stored):
+    if not stored:
+        return False
+    if is_hashed(stored):
+        try:
+            _, salt, digest = stored.split("$", 2)
+            check = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), bytes.fromhex(salt), 200_000).hex()
+            return hmac.compare_digest(check, digest)
+        except Exception:
+            return False
+    # סיסמה ישנה שנשמרה כטקסט גלוי (תועבר להצפנה בהתחברות הבאה)
+    return hmac.compare_digest(str(stored), password)
+
+
+def _login_locked(username):
+    rec = _failed_logins.get(username)
+    if not rec:
+        return False
+    count, first = rec
+    if time.time() - first > LOGIN_LOCK_SECONDS:
+        _failed_logins.pop(username, None)
+        return False
+    return count >= LOGIN_MAX_FAILURES
+
+
+def _register_failed_login(username):
+    count, first = _failed_logins.get(username, (0, time.time()))
+    if time.time() - first > LOGIN_LOCK_SECONDS:
+        count, first = 0, time.time()
+    _failed_logins[username] = (count + 1, first)
+
+
 def init_databases():
+    admin_pass_env = os.environ.get("ADMIN_PASSWORD", "").strip()
     if not os.path.exists(USERS_FILE):
+        if admin_pass_env:
+            admin_hash = hash_password(admin_pass_env)
+        else:
+            # אין סיסמה מוגדרת: נוצרת סיסמה אקראית שמודפסת רק ללוג השרת
+            temp_pass = secrets.token_urlsafe(12)
+            admin_hash = hash_password(temp_pass)
+            print(f"[DigiCraft] ADMIN_PASSWORD לא הוגדר. סיסמה זמנית למנהלת '{ADMIN_USERNAME}': {temp_pass}")
         default_users = {
-            "mai": {
-                "username": "mai",
-                "password": "DigiCraft2026",
-                "email": "mai@digicraft.studio",
+            ADMIN_USERNAME: {
+                "username": ADMIN_USERNAME,
+                "password": admin_hash,
+                "email": ADMIN_EMAIL,
                 "role": "admin",
                 "created_at": time.strftime("%d/%m/%Y %H:%M"),
                 "creations_count": 0,
@@ -58,6 +130,25 @@ def init_databases():
         }
         with open(USERS_FILE, "w", encoding="utf-8") as f:
             json.dump(default_users, f, ensure_ascii=False, indent=2)
+    else:
+        try:
+            with open(USERS_FILE, "r", encoding="utf-8") as f:
+                users = json.load(f)
+            changed = False
+            for udata in users.values():
+                # הצפנת כל הסיסמאות הישנות שנשמרו כטקסט גלוי
+                if not is_hashed(udata.get("password")):
+                    udata["password"] = hash_password(str(udata.get("password", "")))
+                    changed = True
+            # אם הוגדרה ADMIN_PASSWORD, היא גוברת על הסיסמה השמורה של המנהלת
+            if admin_pass_env and ADMIN_USERNAME in users and not verify_password(admin_pass_env, users[ADMIN_USERNAME].get("password")):
+                users[ADMIN_USERNAME]["password"] = hash_password(admin_pass_env)
+                changed = True
+            if changed:
+                with open(USERS_FILE, "w", encoding="utf-8") as f:
+                    json.dump(users, f, ensure_ascii=False, indent=2)
+        except Exception as ex:
+            print(f"[DigiCraft] שגיאה בעדכון קובץ המשתמשים: {ex}")
 
     if not os.path.exists(STATS_FILE):
         default_stats = {
@@ -106,8 +197,13 @@ def record_visit():
 def handle_login(username, password):
     u = (username or "").strip().lower()
     p = (password or "").strip()
+    if _login_locked(u):
+        return "guest", "👤 מצב אורח (ללא שמירה בגלריה)", "<div class='telemetry-box' style='color:#ff5252;'>יותר מדי ניסיונות התחברות שגויים. נסו שוב בעוד 15 דקות.</div>"
     users = load_json(USERS_FILE, {})
-    if u in users and users[u]["password"] == p:
+    if u in users and verify_password(p, users[u].get("password")):
+        _failed_logins.pop(u, None)
+        if not is_hashed(users[u].get("password")):
+            users[u]["password"] = hash_password(p)
         users[u]["last_login"] = time.strftime("%d/%m/%Y %H:%M")
         save_json(USERS_FILE, users)
         stats = load_json(STATS_FILE, {})
@@ -116,7 +212,8 @@ def handle_login(username, password):
         log_event(f"התחברות משתמש: {u}")
         role_label = "מנהלת מערכת (Admin)" if users[u].get("role") == "admin" else "משתמש רשום"
         badge = f"🟢 מחובר/ת: {u} ({role_label}) — שמירה אוטומטית בגלריה פעילה"
-        return u, badge, f"<div class='telemetry-box' style='color:#4caf50;'>התחברת בהצלחה בתור <b>{u}</b>!</div>"
+        return u, badge, f"<div class='telemetry-box' style='color:#4caf50;'>התחברת בהצלחה בתור <b>{esc(u)}</b>!</div>"
+    _register_failed_login(u)
     return "guest", "👤 מצב אורח (ללא שמירה בגלריה)", "<div class='telemetry-box' style='color:#ff5252;'>שם משתמש או סיסמה שגויים.</div>"
 
 
@@ -124,14 +221,18 @@ def handle_register(username, email, password):
     u = (username or "").strip().lower()
     e = (email or "").strip().lower()
     p = (password or "").strip()
-    if len(u) < 2 or len(p) < 4 or "@" not in e:
-        return "guest", "👤 מצב אורח", "<div class='telemetry-box' style='color:#ff5252;'>נא להזין שם משתמש (לפחות 2 תווים), דוא\"ל תקין וסיסמה (לפחות 4 תווים).</div>"
+    if u in RESERVED_USERNAMES or "אורח" in u:
+        return "guest", "👤 מצב אורח", "<div class='telemetry-box' style='color:#ff5252;'>שם המשתמש הזה שמור. נא לבחור שם אחר.</div>"
+    if len(u) < 2 or len(p) < 8 or "@" not in e:
+        return "guest", "👤 מצב אורח", "<div class='telemetry-box' style='color:#ff5252;'>נא להזין שם משתמש (לפחות 2 תווים), דוא\"ל תקין וסיסמה (לפחות 8 תווים).</div>"
     users = load_json(USERS_FILE, {})
     if u in users:
         return "guest", "👤 מצב אורח", "<div class='telemetry-box' style='color:#ff5252;'>שם המשתמש כבר קיים במערכת.</div>"
+    if any(ud.get("email", "").lower() == e for ud in users.values()):
+        return "guest", "👤 מצב אורח", "<div class='telemetry-box' style='color:#ff5252;'>כתובת הדוא\"ל כבר רשומה במערכת.</div>"
     users[u] = {
         "username": u,
-        "password": p,
+        "password": hash_password(p),
         "email": e,
         "role": "user",
         "created_at": time.strftime("%d/%m/%Y %H:%M"),
@@ -141,11 +242,14 @@ def handle_register(username, email, password):
     save_json(USERS_FILE, users)
     log_event(f"הרשמת משתמש חדש: {u} ({e})")
     badge = f"🟢 מחובר/ת: {u} (משתמש רשום) — שמירה אוטומטית בגלריה פעילה"
-    return u, badge, f"<div class='telemetry-box' style='color:#4caf50;'>נרשמת והתחברת בהצלחה בתור <b>{u}</b>! כל יצירה שלך תישמר בגלריה ל-7 ימים.</div>"
+    return u, badge, f"<div class='telemetry-box' style='color:#4caf50;'>נרשמת והתחברת בהצלחה בתור <b>{esc(u)}</b>! כל יצירה שלך תישמר בגלריה ל-7 ימים.</div>"
 
 
 def handle_guest_mode():
     return "guest", "👤 מצב אורח (ללא שמירה בגלריה)", "<div class='telemetry-box'>עברת למצב אורח. קבצים ניתנים להורדה ישירה אך לא יישמרו בגלריה.</div>"
+
+
+RECOVERY_SENT_MSG = "<div class='telemetry-box' style='color:#4caf50;'>אם הכתובת רשומה במערכת, נשלח אליה קוד שחזור. הקוד תקף ל-15 דקות.</div>"
 
 
 def send_recovery_email(email_addr):
@@ -156,56 +260,70 @@ def send_recovery_email(email_addr):
         if udata.get("email", "").lower() == e:
             found_user = uname
             break
+    # אותה תשובה בדיוק בין אם הכתובת קיימת ובין אם לא, כדי לא לחשוף מי רשום
     if not found_user:
-        return "<div class='telemetry-box' style='color:#ff5252;'>לא נמצא משתמש הרשום תחת כתובת הדוא\"ל הזו.</div>"
-
-    code = str(random.randint(100000, 999999))
-    stats = load_json(STATS_FILE, {})
-    if "reset_codes" not in stats:
-        stats["reset_codes"] = {}
-    stats["reset_codes"][e] = {"code": code, "user": found_user, "time": time.time()}
-    save_json(STATS_FILE, stats)
-    log_event(f"בקשת שחזור סיסמה עבור: {found_user} ({e})")
+        return RECOVERY_SENT_MSG
 
     smtp_user = os.environ.get("SMTP_EMAIL")
     smtp_pass = os.environ.get("SMTP_PASSWORD")
-    if smtp_user and smtp_pass:
-        try:
-            msg = EmailMessage()
-            msg["Subject"] = "DigiCraft Matrix - קוד שחזור סיסמה"
-            msg["From"] = smtp_user
-            msg["To"] = e
-            msg.set_content(f"שלום {found_user},\nקוד השחזור שלך ל-DigiCraft Matrix הוא: {code}\nהזיני אותו בלשונית שחזור הסיסמה באתר.")
-            with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
-                server.login(smtp_user, smtp_pass)
-                server.send_message(msg)
-            return f"<div class='telemetry-box' style='color:#4caf50;'>קוד שחזור נשלח בהצלחה אל <b>{e}</b>! הזיני אותו למטה לבחירת סיסמה חדשה.</div>"
-        except Exception as ex:
-            return f"<div class='telemetry-box' style='color:#ffb74d;'>הופק קוד שחזור עבור <b>{found_user}</b>. (הערת שרת דוא\"ל: {str(ex)} | קוד שחזור מיידי: <b>{code}</b>)</div>"
-    else:
-        return f"<div class='telemetry-box' style='color:#4caf50;'>קוד שחזור הופק עבור <b>{found_user}</b> ({e}): קוד האימות שלך הוא <b>{code}</b> (הזיני אותו בשדה למטה כדי לעדכן סיסמה).</div>"
+    if not (smtp_user and smtp_pass):
+        print("[DigiCraft] שחזור סיסמה נכשל: SMTP_EMAIL / SMTP_PASSWORD לא הוגדרו בשרת.")
+        return "<div class='telemetry-box' style='color:#ffb74d;'>שחזור סיסמה בדוא\"ל אינו זמין כרגע. נא לפנות למנהלת האתר.</div>"
+
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    stats = load_json(STATS_FILE, {})
+    if "reset_codes" not in stats:
+        stats["reset_codes"] = {}
+    stats["reset_codes"][e] = {"code_hash": hashlib.sha256(code.encode()).hexdigest(), "user": found_user, "time": time.time(), "tries": 0}
+    save_json(STATS_FILE, stats)
+    log_event(f"בקשת שחזור סיסמה עבור: {found_user}")
+
+    try:
+        msg = EmailMessage()
+        msg["Subject"] = "DigiCraft Matrix - קוד שחזור סיסמה"
+        msg["From"] = smtp_user
+        msg["To"] = e
+        msg.set_content(f"שלום {found_user},\nקוד השחזור שלך ל-DigiCraft Matrix הוא: {code}\nהקוד תקף ל-15 דקות. אם לא ביקשת לאפס סיסמה, אפשר להתעלם מההודעה.")
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465) as server:
+            server.login(smtp_user, smtp_pass)
+            server.send_message(msg)
+    except Exception as ex:
+        print(f"[DigiCraft] שליחת מייל שחזור נכשלה: {ex}")
+        return "<div class='telemetry-box' style='color:#ffb74d;'>שליחת המייל נכשלה. נא לנסות שוב מאוחר יותר.</div>"
+    return RECOVERY_SENT_MSG
 
 
 def reset_password_with_code(email_addr, code_input, new_pass):
     e = (email_addr or "").strip().lower()
     c = (code_input or "").strip()
     np_str = (new_pass or "").strip()
-    if len(np_str) < 4:
-        return "<div class='telemetry-box' style='color:#ff5252;'>הסיסמה החדשה חייבת להכיל לפחות 4 תווים.</div>"
+    bad_code = "<div class='telemetry-box' style='color:#ff5252;'>קוד האימות שגוי או שפג תוקפו.</div>"
+    if len(np_str) < 8:
+        return "<div class='telemetry-box' style='color:#ff5252;'>הסיסמה החדשה חייבת להכיל לפחות 8 תווים.</div>"
     stats = load_json(STATS_FILE, {})
-    rec = stats.get("reset_codes", {}).get(e)
-    if not rec or rec.get("code") != c:
-        return "<div class='telemetry-box' style='color:#ff5252;'>קוד האימות שגוי או שפג תוקפו.</div>"
+    codes = stats.get("reset_codes", {})
+    rec = codes.get(e)
+    if not rec or "code_hash" not in rec:
+        return bad_code
+    if time.time() - rec.get("time", 0) > RESET_CODE_TTL_SECONDS or rec.get("tries", 0) >= RESET_CODE_MAX_TRIES:
+        del codes[e]
+        save_json(STATS_FILE, stats)
+        return bad_code
+    if not hmac.compare_digest(hashlib.sha256(c.encode()).hexdigest(), rec["code_hash"]):
+        rec["tries"] = rec.get("tries", 0) + 1
+        save_json(STATS_FILE, stats)
+        return bad_code
 
     uname = rec["user"]
     users = load_json(USERS_FILE, {})
     if uname in users:
-        users[uname]["password"] = np_str
+        users[uname]["password"] = hash_password(np_str)
         save_json(USERS_FILE, users)
-        del stats["reset_codes"][e]
+        del codes[e]
         save_json(STATS_FILE, stats)
+        _failed_logins.pop(uname, None)
         log_event(f"סיסמה אופסה בהצלחה עבור: {uname}")
-        return f"<div class='telemetry-box' style='color:#4caf50;'>הסיסמה עבור <b>{uname}</b> עודכנה בהצלחה! כעת ניתן להתחבר.</div>"
+        return f"<div class='telemetry-box' style='color:#4caf50;'>הסיסמה עבור <b>{esc(uname)}</b> עודכנה בהצלחה! כעת ניתן להתחבר.</div>"
     return "<div class='telemetry-box' style='color:#ff5252;'>שגיאה באיתור המשתמש.</div>"
 
 
@@ -213,7 +331,7 @@ def get_admin_dashboard(current_user):
     users = load_json(USERS_FILE, {})
     u_info = users.get(str(current_user).lower(), {})
     if u_info.get("role") != "admin":
-        return "<div class='telemetry-box' style='color:#ff5252;'>🔒 גישה לחדר הבקרה מורשית למנהלת המערכת בלבד (התחברי עם המשתמש <b>mai</b>).</div>"
+        return "<div class='telemetry-box' style='color:#ff5252;'>🔒 גישה לחדר הבקרה מורשית למנהלת המערכת בלבד (נדרשת התחברות עם חשבון מנהלת).</div>"
 
     stats = load_json(STATS_FILE, {})
     items = clean_and_load_history()
@@ -232,17 +350,17 @@ def get_admin_dashboard(current_user):
         "<tr style='border-bottom:1px solid #444; color:#d4a359; text-align:right;'><th>שם משתמש</th><th>דוא\"ל</th><th>הרשאה</th><th>תאריך הצטרפות</th><th>כניסה אחרונה</th><th>יצירות</th></tr>"
     ]
     for uname, ud in users.items():
-        html.append(f"<tr style='border-bottom:1px solid #26262e;'><td><b>{uname}</b></td><td>{ud.get('email','')}</td><td>{ud.get('role','user')}</td><td>{ud.get('created_at','')}</td><td>{ud.get('last_login','')}</td><td>{ud.get('creations_count',0)}</td></tr>")
+        html.append(f"<tr style='border-bottom:1px solid #26262e;'><td><b>{esc(uname)}</b></td><td>{esc(ud.get('email',''))}</td><td>{esc(ud.get('role','user'))}</td><td>{esc(ud.get('created_at',''))}</td><td>{esc(ud.get('last_login',''))}</td><td>{esc(ud.get('creations_count',0))}</td></tr>")
     html.append("</table>")
 
     html.append("<h4>📊 פילוח שימוש לפי חדרים</h4><ul>")
     for rname, rcount in stats.get("room_usage", {}).items():
-        html.append(f"<li><b>{rname}:</b> {rcount} יצירות</li>")
+        html.append(f"<li><b>{esc(rname)}:</b> {esc(rcount)} יצירות</li>")
     html.append("</ul>")
 
     html.append("<h4>🕒 יומן אירועים אחרונים באתר</h4><ul>")
     for ev in stats.get("recent_events", [])[:15]:
-        html.append(f"<li><span style='color:#888;'>[{ev.get('time','')}]</span> {ev.get('event','')}</li>")
+        html.append(f"<li><span style='color:#888;'>[{esc(ev.get('time',''))}]</span> {esc(ev.get('event',''))}</li>")
     html.append("</ul></div>")
     return "".join(html)
 
@@ -267,7 +385,7 @@ def clean_and_load_history():
 
 
 def save_to_history(current_user, room_name, svg_path=None, png_path=None, stl_path=None):
-    u = str(current_user or "mai").strip().lower()
+    u = str(current_user or "guest").strip().lower()
     stats = load_json(STATS_FILE, {})
     stats["total_generations"] = stats.get("total_generations", 0) + 1
     ru = stats.get("room_usage", {})
@@ -301,8 +419,8 @@ def save_to_history(current_user, room_name, svg_path=None, png_path=None, stl_p
     save_json(HISTORY_META, items[:100])
 
 
-def get_history_display(current_user="mai"):
-    u = str(current_user or "mai").strip().lower()
+def get_history_display(current_user="guest"):
+    u = str(current_user or "guest").strip().lower()
     if u == "guest":
         return [], [], "<div class='telemetry-box' style='color:#ffb74d;'>את/ה במצב אורח. התחבר/י עם שם משתמש וסיסמה כדי שכל יצירה תישמר אוטומטית בגלריה ל-7 ימים.</div>"
 
@@ -315,14 +433,14 @@ def get_history_display(current_user="mai"):
     user_items = [it for it in items if is_admin or it.get("user") == u]
 
     if not user_items:
-        return [], [], f"<div class='telemetry-box'>הגלריה של <b>{u}</b> ריקה כרגע. כל תוצר שתייצרי בחדרים יופיע כאן אוטומטית ללא צורך להוריד למחשב!</div>"
+        return [], [], f"<div class='telemetry-box'>הגלריה של <b>{esc(u)}</b> ריקה כרגע. כל תוצר שתייצרי בחדרים יופיע כאן אוטומטית ללא צורך להוריד למחשב!</div>"
 
     rows_html = [f"<div class='telemetry-box'><h4>🗂️ ארכיון יצירות אוטומטי ({len(user_items)} פריטים פעילים ל-7 ימים)</h4><ul>"]
     for item in user_items:
         png_p = item.get("png_path")
         svg_p = item.get("svg_path")
         stl_p = item.get("stl_path")
-        owner = item.get("user", "mai")
+        owner = item.get("user", "")
         caption = f"{item['room']} | {item['date']} ({owner})"
         if png_p and os.path.exists(png_p):
             gallery_imgs.append((png_p, caption))
@@ -331,7 +449,7 @@ def get_history_display(current_user="mai"):
             files_list.append(svg_p)
         if stl_p and os.path.exists(stl_p):
             files_list.append(stl_p)
-        rows_html.append(f"<li><b>{item['date']}</b> — {item['room']} (משתמש: {owner})</li>")
+        rows_html.append(f"<li><b>{esc(item['date'])}</b> — {esc(item['room'])} (משתמש: {esc(owner)})</li>")
     rows_html.append("</ul></div>")
     return gallery_imgs, files_list, "".join(rows_html)
 
@@ -2143,7 +2261,7 @@ def on_app_load(current_user):
 # ==========================================
 with gr.Blocks(title="DigiCraft Matrix Palace", theme=gr.themes.Base(), css=STITCH_CSS) as master_studio:
 
-    current_user_state = gr.State("mai")
+    current_user_state = gr.State("guest")
 
     gr.HTML("""
     <div class="stitch-header">
@@ -2160,7 +2278,7 @@ with gr.Blocks(title="DigiCraft Matrix Palace", theme=gr.themes.Base(), css=STIT
 
     with gr.Row():
         user_status_badge = gr.Textbox(
-            value="🟢 מחובר/ת: mai (מנהלת מערכת - Admin) — שמירה אוטומטית בגלריה פעילה",
+            value="👤 מצב אורח (ללא שמירה בגלריה)",
             label="סטטוס חיבור נוכחי",
             interactive=False,
             scale=3
@@ -2172,8 +2290,8 @@ with gr.Blocks(title="DigiCraft Matrix Palace", theme=gr.themes.Base(), css=STIT
         with gr.Tabs():
             with gr.Tab("התחברות (Login)"):
                 with gr.Row():
-                    login_user = gr.Textbox(label="שם משתמש", value="mai")
-                    login_pass = gr.Textbox(label="סיסמה", type="password", value="DigiCraft2026")
+                    login_user = gr.Textbox(label="שם משתמש")
+                    login_pass = gr.Textbox(label="סיסמה", type="password")
                     login_btn = gr.Button("התחבר/י", variant="primary")
             with gr.Tab("הרשמת משתמש חדש"):
                 with gr.Row():
@@ -2658,13 +2776,13 @@ with gr.Blocks(title="DigiCraft Matrix Palace", theme=gr.themes.Base(), css=STIT
         fn=handle_register,
         inputs=[reg_user, reg_email, reg_pass],
         outputs=[current_user_state, user_status_badge, auth_feedback]
-    ).then(fn=get_history_display, inputs=[current_user_state], outputs=[hist_gallery, hist_files, hist_info])
+    ).then(fn=get_history_display, inputs=[current_user_state], outputs=[hist_gallery, hist_files, hist_info]).then(fn=get_admin_dashboard, inputs=[current_user_state], outputs=[admin_html])
 
     guest_quick_btn.click(
         fn=handle_guest_mode,
         inputs=[],
         outputs=[current_user_state, user_status_badge, auth_feedback]
-    ).then(fn=get_history_display, inputs=[current_user_state], outputs=[hist_gallery, hist_files, hist_info])
+    ).then(fn=get_history_display, inputs=[current_user_state], outputs=[hist_gallery, hist_files, hist_info]).then(fn=get_admin_dashboard, inputs=[current_user_state], outputs=[admin_html])
 
     rec_send_btn.click(fn=send_recovery_email, inputs=[rec_email], outputs=[auth_feedback])
     rec_reset_btn.click(fn=reset_password_with_code, inputs=[rec_email, rec_code, rec_new_pass], outputs=[auth_feedback])
