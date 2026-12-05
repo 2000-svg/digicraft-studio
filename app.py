@@ -391,7 +391,7 @@ def clean_and_load_history():
             paths = [item.get(k) for k in ("svg_path", "png_path", "stl_path")]
             if item.get("svg_path"):
                 paths.append(item["svg_path"][:-4] + "_simple.svg")  # גרסה מפושטת, אם נוצרה
-                paths.append(item["svg_path"][:-4] + ".3mf")  # קובץ להדפסה, אם נוצר
+                paths.append(item["svg_path"][:-4] + "_stl.zip")  # STL לכל שכבה, אם נוצר
             for p in paths:
                 if p and os.path.exists(p):
                     try:
