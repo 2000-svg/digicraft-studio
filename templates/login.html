@@ -4,6 +4,7 @@
 <section class="login card">
   <h1>כניסה לסטודיו</h1>
   {% if error %}<p class="alert">{{ error }}</p>{% endif %}
+  {% if no_password %}<p class="note">עדיין לא נקבעה סיסמה בשרת. ב-Render, תחת Environment, צריך להוסיף ADMIN_PASSWORD עם הסיסמה שבחרת, לשמור, ואז להתחבר עם שם המשתמש mai.</p>{% endif %}
   <form method="post" action="/login">
     <input type="hidden" name="next" value="{{ next }}">
     <label>שם משתמש<input name="username" autocomplete="username" required></label>

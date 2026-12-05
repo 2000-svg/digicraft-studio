@@ -25,20 +25,33 @@
 <div class="workbench{% if result %} has-result{% endif %}">
   <form class="card panel" method="post" enctype="multipart/form-data" onsubmit="this.querySelector('.primary').classList.add('busy');this.querySelector('.primary').textContent='יוצר…'">
     {% if tool.file_field %}
+    {% set pick = 'בחירת קובץ SVG' if tool.svg_only else 'בחירת תמונה' %}
     <label class="drop">
-      <input type="file" name="image" accept="image/*,.svg" {% if not tool.image_optional %}required{% endif %} onchange="this.parentElement.querySelector('span').textContent=this.files[0]?this.files[0].name:'בחירת תמונה'">
-      <span>בחירת תמונה</span>
-      <small>{{ 'לא חובה' if tool.image_optional else 'PNG, JPG או SVG, עד 15MB' }}</small>
+      <input type="file" name="image" accept="{{ '.svg,image/svg+xml' if tool.svg_only else 'image/*,.svg' }}" {% if not tool.image_optional %}required{% endif %} onchange="this.parentElement.querySelector('span').textContent=this.files[0]?this.files[0].name:'{{ pick }}'">
+      <span>{{ pick }}</span>
+      <small>{{ 'לא חובה' if tool.image_optional else ('SVG, עד 15MB' if tool.svg_only else 'PNG, JPG או SVG, עד 15MB') }}</small>
     </label>
     {% endif %}
     {% for f in tool.basic %}{{ control(f) }}{% endfor %}
+    {% if tool.can_simplify %}
+    {% set lv = values.get('simplify', 'medium' if tool.svg_only else 'none') %}
+    <fieldset class="simplify">
+      <legend>פישוט וקטורים</legend>
+      <div class="seg">
+        {% for o in simplify_levels %}{% if not (tool.svg_only and o.value == 'none') %}
+        <label><input type="radio" name="simplify" value="{{ o.value }}" {% if o.value == lv %}checked{% endif %}><span>{{ o.label }}</span></label>
+        {% endif %}{% endfor %}
+      </div>
+      <small class="muted">פחות נקודות וקובץ קטן יותר, כדי ש-LightBurn, Inkscape ו-Illustrator לא ייתקעו. "חזק" גם מוחק פרטים זעירים.{% if not tool.svg_only %} הקובץ המקורי נשמר תמיד.{% endif %}</small>
+    </fieldset>
+    {% endif %}
     {% if tool.advanced %}
     <details><summary>הגדרות מתקדמות</summary>
       {% for f in tool.advanced %}{{ control(f) }}{% endfor %}
     </details>
     {% endif %}
     {% if error %}<p class="alert">{{ error }}</p>{% endif %}
-    <button class="primary">יצירה</button>
+    <button class="primary">{{ 'פישוט' if tool.svg_only else 'יצירה' }}</button>
   </form>
   <section class="card result">
     {% if result %}
@@ -46,6 +59,14 @@
       <div class="downloads">
         {% for d in result.downloads %}<a class="dl" href="/files/{{ d.name }}?download=1">הורדת {{ d.kind }}</a>{% endfor %}
       </div>
+      {% for r in result.simplified %}
+      <table class="stats">
+        <tr><th></th><th>לפני</th><th>אחרי</th></tr>
+        <tr><td>נקודות</td><td>{{ "{:,}".format(r.before.points) }}</td><td>{{ "{:,}".format(r.after.points) }}</td></tr>
+        <tr><td>צורות</td><td>{{ "{:,}".format(r.before.elements) }}</td><td>{{ "{:,}".format(r.after.elements) }}</td></tr>
+        <tr><td>גודל</td><td>{{ r.before.kb }} KB</td><td>{{ r.after.kb }} KB</td></tr>
+      </table>
+      {% endfor %}
       <p class="muted small">נשמר בגלריה · {{ result.seconds }} שניות</p>
     {% else %}
       <img class="placeholder" src="/static/{{ tool.sample }}" alt="">
