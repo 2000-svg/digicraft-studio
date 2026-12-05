@@ -44,3 +44,17 @@ def test_reset_code_never_shown_and_expires(app):
 def test_html_is_escaped(app):
     app.handle_register("<b>x</b>", "x@y.z", "12345678")
     assert "&lt;b&gt;x" in app.get_admin_dashboard("mai")
+
+
+def test_env_password_creates_missing_admin(app):
+    """קובץ משתמשים ישן בלי 'mai' לא אמור לנעול את המנהלת בחוץ."""
+    original = open(app.USERS_FILE, encoding="utf-8").read()
+    try:
+        json.dump({"someone": {"username": "someone", "password": app.hash_password("x12345678"), "role": "user"}},
+                  open(app.USERS_FILE, "w", encoding="utf-8"))
+        app.init_databases()
+        app._failed_logins.clear()
+        assert app.handle_login("mai", "TestPass12345")[0] == "mai"
+        assert json.load(open(app.USERS_FILE, encoding="utf-8"))["mai"]["role"] == "admin"
+    finally:
+        open(app.USERS_FILE, "w", encoding="utf-8").write(original)

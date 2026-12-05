@@ -140,15 +140,30 @@ def init_databases():
                 if not is_hashed(udata.get("password")):
                     udata["password"] = hash_password(str(udata.get("password", "")))
                     changed = True
-            # אם הוגדרה ADMIN_PASSWORD, היא גוברת על הסיסמה השמורה של המנהלת
-            if admin_pass_env and ADMIN_USERNAME in users and not verify_password(admin_pass_env, users[ADMIN_USERNAME].get("password")):
+            # אם הוגדרה ADMIN_PASSWORD, היא גוברת על הסיסמה השמורה של המנהלת.
+            # אם בקובץ ישן אין בכלל משתמשת בשם הזה, יוצרים אותה.
+            if admin_pass_env and ADMIN_USERNAME not in users:
+                users[ADMIN_USERNAME] = {
+                    "username": ADMIN_USERNAME, "password": hash_password(admin_pass_env),
+                    "email": ADMIN_EMAIL, "role": "admin",
+                    "created_at": time.strftime("%d/%m/%Y %H:%M"), "creations_count": 0,
+                    "last_login": time.strftime("%d/%m/%Y %H:%M"),
+                }
+                changed = True
+            elif admin_pass_env and not verify_password(admin_pass_env, users[ADMIN_USERNAME].get("password")):
                 users[ADMIN_USERNAME]["password"] = hash_password(admin_pass_env)
+                changed = True
+            if admin_pass_env and users[ADMIN_USERNAME].get("role") != "admin":
+                users[ADMIN_USERNAME]["role"] = "admin"
                 changed = True
             if changed:
                 with open(USERS_FILE, "w", encoding="utf-8") as f:
                     json.dump(users, f, ensure_ascii=False, indent=2)
         except Exception as ex:
             print(f"[DigiCraft] שגיאה בעדכון קובץ המשתמשים: {ex}")
+
+    print(f"[DigiCraft] כניסת מנהלת: משתמש '{ADMIN_USERNAME}', "
+          + ("סיסמה מ-ADMIN_PASSWORD" if admin_pass_env else "ADMIN_PASSWORD לא הוגדר"))
 
     if not os.path.exists(STATS_FILE):
         default_stats = {
