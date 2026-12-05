@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}DigiCraft Studio{% endblock %}</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">DigiCraft <span>Studio</span></a>
+  {% if user %}
+  <nav>
+    <a href="/">כלים</a>
+    <a href="/gallery">הגלריה שלי</a>
+    <form method="post" action="/logout"><button class="link">יציאה</button></form>
+  </nav>
+  {% endif %}
+</header>
+<main>{% block body %}{% endblock %}</main>
+</body>
+</html>

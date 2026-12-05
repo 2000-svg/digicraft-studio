@@ -37,12 +37,12 @@ except Exception:
 # ==========================================
 # 1. מערכת משתמשים, אנליטיקס, שחזור סיסמה וארכיון 7 ימים
 # ==========================================
-DATA_DIR = "studio_data"
+DATA_DIR = os.environ.get("DATA_DIR", "studio_data")  # ב-Render: נתיב הדיסק הקבוע
 HISTORY_DIR = os.path.join(DATA_DIR, "history")
 USERS_FILE = os.path.join(DATA_DIR, "users.json")
 STATS_FILE = os.path.join(DATA_DIR, "stats.json")
 HISTORY_META = os.path.join(DATA_DIR, "history_meta.json")
-RETENTION_SECONDS = 7 * 24 * 3600  # 7 ימים
+RETENTION_SECONDS = int(os.environ.get("RETENTION_DAYS", "0")) * 24 * 3600  # 0 = שמירה לצמיתות
 
 os.makedirs(HISTORY_DIR, exist_ok=True)
 
@@ -370,7 +370,7 @@ def clean_and_load_history():
     now = time.time()
     valid_items = []
     for item in items:
-        if now - item.get("timestamp", 0) <= RETENTION_SECONDS:
+        if RETENTION_SECONDS <= 0 or now - item.get("timestamp", 0) <= RETENTION_SECONDS:
             valid_items.append(item)
         else:
             for key in ["svg_path", "png_path", "stl_path"]:
@@ -416,7 +416,7 @@ def save_to_history(current_user, room_name, svg_path=None, png_path=None, stl_p
         "stl_path": stl_path
     }
     items.insert(0, entry)
-    save_json(HISTORY_META, items[:100])
+    save_json(HISTORY_META, items[:1000])
 
 
 def get_history_display(current_user="guest"):
@@ -2925,5 +2925,10 @@ with gr.Blocks(title="DigiCraft Matrix Palace") as master_studio:
     ).then(fn=get_history_display, inputs=[current_user_state], outputs=[hist_gallery, hist_files, hist_info])
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 7860))
-    master_studio.launch(server_name="0.0.0.0", server_port=port, theme=gr.themes.Base(), css=STITCH_CSS)
+    if os.environ.get("CLASSIC_UI") == "1":
+        # הממשק הישן של Gradio, למקרה חירום בלבד
+        port = int(os.environ.get("PORT", 7860))
+        master_studio.launch(server_name="0.0.0.0", server_port=port, theme=gr.themes.Base(), css=STITCH_CSS)
+    else:
+        import web
+        web.run()

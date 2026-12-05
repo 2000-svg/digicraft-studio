@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}הגלריה שלי · DigiCraft Studio{% endblock %}
+{% block body %}
+<h1>הגלריה שלי</h1>
+<p class="muted">{% if days %}כל יצירה נשמרת כאן ל־{{ days }} ימים.{% else %}כל יצירה נשמרת כאן.{% endif %}</p>
+{% if not items %}<p class="card empty">עוד אין כאן יצירות. <a href="/">לכלים</a></p>{% endif %}
+<div class="grid">
+  {% for it in items %}
+  <figure class="card shot">
+    {% if it.png %}<a href="/files/{{ it.png }}"><img src="/files/{{ it.png }}" alt="" loading="lazy"></a>{% endif %}
+    <figcaption><b>{{ it.title }}</b><span class="muted small">{{ it.date }}</span>
+      <span class="downloads">{% for f in it.files %}<a class="dl small" href="/files/{{ f.name }}?download=1">{{ f.kind }}</a>{% endfor %}</span>
+    </figcaption>
+  </figure>
+  {% endfor %}
+</div>
+{% endblock %}
