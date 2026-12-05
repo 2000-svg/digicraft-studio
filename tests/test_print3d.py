@@ -65,8 +65,14 @@ def test_print3d_layers_have_no_crossings_and_respect_gap():
             assert a.length / 2 > 1  # thickened shapes are real, not slivers
             for b in layer_shapes[i + 1:]:
                 assert a.distance(b) >= 0.5 - 1e-6
-    z = zipfile.ZipFile(io.BytesIO(out["threemf"]))
-    assert any(n.endswith(".model") for n in z.namelist())
+    import trimesh
+    z = zipfile.ZipFile(io.BytesIO(out["stl_zip"]))
+    assert sorted(z.namelist()) == ["base.stl", "layer_01.stl", "layer_02.stl"]
+    for n in z.namelist():
+        m = trimesh.load(io.BytesIO(z.read(n)), file_type="stl")
+        assert m.is_watertight
+    whole = trimesh.load(io.BytesIO(out["stl"]), file_type="stl")
+    assert whole.bounds[1][2] > whole.bounds[0][2]
 
 
 @pytest.fixture(scope="module")
@@ -85,7 +91,8 @@ def test_print3d_tool_page_and_run(client):
     r = client.post("/tool/svg-to-3d", data={"width_mm": "80", "min_line_mm": "0.8", "gap_mm": "0.5"},
                     files={"image": ("lines.svg", _crossing_lines().encode(), "image/svg+xml")})
     assert r.status_code == 200
-    mf = re.search(r'/files/(print3d_layers_\d+\.3mf)\?download=1', r.text)
+    mf = re.search(r'/files/(print3d_layers_\d+_stl\.zip)\?download=1', r.text)
+    assert re.search(r'/files/print3d_layers_\d+\.stl\?download=1', r.text)
     assert mf and "2 שכבות" in r.text
     assert client.get(f"/files/{mf.group(1)}").status_code == 200
     assert mf.group(1) in client.get("/gallery").text

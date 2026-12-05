@@ -6,13 +6,15 @@
 2. מקטין או מגדיל את הציור לרוחב שבחרת במילימטרים.
 3. מעבה קווים שדקים מהמינימום שהדיזה יכולה להדפיס.
 4. מחלק את הצורות לשכבות כך שבתוך כל שכבה אין חיתוכים, וכל שתי צורות רחוקות זו מזו לפחות במרווח שבחרת.
-5. מייצא: SVG במילימטרים עם שכבה לכל קבוצה, וקובץ 3MF שבו כל שכבה היא גוף נפרד בגובה משלה, על לוח בסיס.
+5. מייצא: SVG במילימטרים עם שכבה לכל קבוצה, STL אחד של הכול, ו-ZIP עם STL נפרד לכל שכבה (ולוח הבסיס),
+   כולם באותן קואורדינטות, כך שאפשר לטעון אותם יחד ולערוך כל שכבה בנפרד.
 
 רקע (צורה שמכסה את רוב הציור) מושמט אוטומטית.
 """
 import io
 import math
 import re
+import zipfile
 
 import numpy as np
 from shapely.geometry import LineString, Polygon, box
@@ -192,7 +194,7 @@ def _extrude(poly, height):
 
 
 def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_mm=1.2, margin_mm=3.0):
-    """מחזיר מילון עם svg (טקסט), threemf (bytes), ומספרים לתצוגה."""
+    """מחזיר מילון עם svg (טקסט), stl (הכול בקובץ אחד), stl_zip (STL לכל שכבה), ומספרים לתצוגה."""
     shapes, skipped = read_shapes(svg)
     if not shapes:
         raise ValueError("no shapes")
@@ -240,12 +242,13 @@ def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_
     out.append("</svg>")
     svg_out = "\n".join(out)
 
-    # 3MF: לוח בסיס + גוף לכל שכבה, כל שכבה גבוהה מהקודמת ב-step_mm
+    # STL: לוח בסיס + גוף לכל שכבה, כל שכבה גבוהה מהקודמת ב-step_mm.
+    # כל הקבצים באותן קואורדינטות, כך שטעינה שלהם יחד שומרת על המיקום.
     import trimesh
-    scene = trimesh.Scene()
+    parts = {}
     if base_mm > 0:
         plate = box(-margin_mm, -margin_mm, W + margin_mm, H + margin_mm)
-        scene.add_geometry(_extrude(plate, base_mm), node_name="base", geom_name="base")
+        parts["base"] = _extrude(plate, base_mm)
     for layer in range(n_layers):
         h = step_mm * (layer + 1)
         meshes = []
@@ -258,11 +261,15 @@ def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_
                     m.apply_translation([0, 0, base_mm])
                     meshes.append(m)
         if meshes:
-            name = f"layer_{layer + 1:02d}"
-            scene.add_geometry(trimesh.util.concatenate(meshes), node_name=name, geom_name=name)
-    threemf = scene.export(file_type="3mf")
+            parts[f"layer_{layer + 1:02d}"] = trimesh.util.concatenate(meshes)
+    stl_all = trimesh.util.concatenate(list(parts.values())).export(file_type="stl")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, mesh in parts.items():
+            z.writestr(f"{name}.stl", mesh.export(file_type="stl"))
+    stl_zip = buf.getvalue()
     return {
-        "svg": svg_out, "threemf": threemf, "shapes": len(shapes), "layers": n_layers,
+        "svg": svg_out, "stl": stl_all, "stl_zip": stl_zip, "parts": list(parts), "shapes": len(shapes), "layers": n_layers,
         "conflicts": conflicts, "thickened": thin_before, "skipped": skipped,
         "width": round(W + 2 * margin_mm, 1), "height": round(H + 2 * margin_mm, 1),
         "max_height": round(base_mm + step_mm * n_layers, 1),

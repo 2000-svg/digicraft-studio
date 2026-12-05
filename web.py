@@ -50,7 +50,7 @@ def _icon(slug):
 
 
 CATEGORIES = [
-    {"slug": "print3d", "title": "הדפסת תלת־ממד", "machine": "Bambu A1", "desc": "קובצי STL ו-3MF מוכנים להדפסה"},
+    {"slug": "print3d", "title": "הדפסת תלת־ממד", "machine": "Bambu A1", "desc": "קובצי STL מוכנים להדפסה"},
     {"slug": "textile", "title": "סריגה ורקמה", "machine": "KH-840 · bernette b70", "desc": "דוגמאות לסריגה, רקמה וטקסטיל"},
     {"slug": "laser", "title": "לייזר וחריטה", "machine": "AtomStack", "desc": "קווים וקטוריים לחריטה ולחיתוך"},
     {"slug": "print", "title": "דפוס ואריזה", "machine": "", "desc": "גזרות אריזה וסימני הדפסה"},
@@ -177,7 +177,7 @@ def build_catalog():
           rng("base_mm", "עובי לוח בסיס (מ\"מ, 0 = בלי)", 0, 5, 0.2, 1.2)]
     tools[PRINT3D_SLUG] = {
         "slug": PRINT3D_SLUG, "category": "print3d", "title": "SVG להדפסת תלת־ממד",
-        "desc": "מעבה קווים דקים, שומר רווח בין צורות ומחלק לשכבות בלי חיתוכים. מוציא 3MF ל-Bambu Studio",
+        "desc": "מעבה קווים דקים, שומר רווח בין צורות ומחלק לשכבות בלי חיתוכים. מוציא STL לכל שכבה",
         "fn": None, "names": [], "fields": {f["name"]: f for f in p3},
         "file_field": {"name": "svg", "type": "file", "label": "קובץ SVG"},
         "image_optional": False, "basic": p3[:3], "advanced": p3[3:],
@@ -399,16 +399,20 @@ async def _run_print3d(request, tool, upload, form):
         return fail(f"משהו השתבש בהכנה. נסי קובץ אחר או הגדרות אחרות. (פרט טכני: {type(ex).__name__}: {str(ex)[:120]})")
     os.makedirs(engines.HISTORY_DIR, exist_ok=True)
     stem = os.path.join(engines.HISTORY_DIR, f"print3d_layers_{int(time.time() * 1000)}")
-    svg_path, mf_path = stem + ".svg", stem + ".3mf"
+    svg_path, stl_path, zip_path = stem + ".svg", stem + ".stl", stem + "_stl.zip"
     with open(svg_path, "w", encoding="utf-8") as fh:
         fh.write(out["svg"])
-    with open(mf_path, "wb") as fh:
-        fh.write(out["threemf"])
+    with open(stl_path, "wb") as fh:
+        fh.write(out["stl"])
+    with open(zip_path, "wb") as fh:
+        fh.write(out["stl_zip"])
     png = _preview_svg(out["svg"], stem + ".png")
-    engines.save_to_history(current_user(request), "SVG להדפסת תלת־ממד", svg_path=svg_path, png_path=png)
+    engines.save_to_history(current_user(request), "SVG להדפסת תלת־ממד", svg_path=svg_path, png_path=png,
+                            stl_path=stl_path)
     notes = [
         f"{out['shapes']} צורות חולקו ל-{out['layers']} שכבות. בתוך כל שכבה אין חיתוכים, והרווח בין צורות הוא לפחות {values['gap_mm']} מ\"מ.",
         f"גודל: {out['width']} × {out['height']} מ\"מ, גובה מקסימלי {out['max_height']} מ\"מ.",
+        "ב-ZIP יש STL נפרד לכל שכבה ולבסיס, באותן קואורדינטות. ב-Bambu Studio: לייבא את כולם יחד ולענות Yes לשאלה אם לטעון כאובייקט אחד עם כמה חלקים, וכך כל שכבה נשארת חלק נפרד שאפשר לערוך.",
     ]
     if out["thickened"]:
         notes.append(f"{out['thickened']} צורות היו דקות מ-{values['min_line_mm']} מ\"מ ועובו.")
@@ -416,7 +420,8 @@ async def _run_print3d(request, tool, upload, form):
         notes.append(f"{out['skipped']} צורות עם transform דולגו. ב-Inkscape: לבחור הכול ואז Path ← Object to Path ושמירה מחדש.")
     result = {
         "png": os.path.basename(png) if png else None,
-        "downloads": [{"name": os.path.basename(mf_path), "kind": "3MF"},
+        "downloads": [{"name": os.path.basename(zip_path), "kind": "STL לכל שכבה (ZIP)"},
+                      {"name": os.path.basename(stl_path), "kind": "STL אחד של הכול"},
                       {"name": os.path.basename(svg_path), "kind": "SVG בשכבות"}],
         "simplified": [], "notes": notes,
         "seconds": round(time.time() - started, 1),
@@ -559,8 +564,8 @@ def gallery(request: Request):
                 files.append({"name": os.path.basename(p), "kind": key.split("_")[0].upper()})
                 if key == "svg_path" and os.path.isfile(p[:-4] + "_simple.svg"):
                     files.append({"name": os.path.basename(p[:-4] + "_simple.svg"), "kind": "SVG מפושט"})
-                if key == "svg_path" and os.path.isfile(p[:-4] + ".3mf"):
-                    files.append({"name": os.path.basename(p[:-4] + ".3mf"), "kind": "3MF"})
+                if key == "svg_path" and os.path.isfile(p[:-4] + "_stl.zip"):
+                    files.append({"name": os.path.basename(p[:-4] + "_stl.zip"), "kind": "ZIP"})
         if files:
             png = next((f["name"] for f in files if f["kind"] == "PNG"), None)
             items.append({"title": hebrew_label(it.get("room", "")), "date": it.get("date", ""), "png": png, "files": files})
