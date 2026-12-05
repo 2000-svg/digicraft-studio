@@ -33,14 +33,33 @@ SECRET_KEY = (os.environ.get("SECRET_KEY") or secrets.token_hex(32)).encode()
 # ------------------------------------------------------------------
 # קטלוג הכלים, מסודר לפי המכונות
 # ------------------------------------------------------------------
+# אייקונים בקו דק (24x24, צבע לפי הטקסט)
+_ICON = {
+    "print3d": '<path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/>',
+    "textile": '<circle cx="11" cy="13" r="7"/><path d="M5.5 9.5c3 1 7 1 11-1M4.5 14c3.5 1.5 8.5 1.5 13-1M8 19c1-3 4-6 9-8"/><path d="M17 6c1.5-1.5 3-2 4-2"/>',
+    "laser": '<path d="M12 2v8"/><path d="M9 4h6l-1 4h-4L9 4Z"/><path d="M4 20h16"/><path d="M12 13v3M8.5 14.5 10 16M15.5 14.5 14 16M12 18v2"/>',
+    "print": '<path d="M7 8V3h10v5"/><rect x="3" y="8" width="18" height="9" rx="2"/><path d="M7 14h10v7H7z"/><path d="M17.5 11h.01"/>',
+    "graphics": '<path d="M12 3a9 9 0 1 0 0 18c1.2 0 1.7-.8 1.7-1.6 0-1.3-1-1.6-1-2.6 0-.9.7-1.5 1.6-1.5H17a4 4 0 0 0 4-4c0-4.6-4-8.3-9-8.3Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="14.5" cy="7" r="1"/>',
+    "helpers": '<path d="M14.5 6.5a4 4 0 0 0-5.3 5.3L3.5 17.5a1.4 1.4 0 0 0 2 2l5.7-5.7a4 4 0 0 0 5.3-5.3l-2.4 2.4-2-2 2.4-2.4Z"/>',
+}
+
+
+def _icon(slug):
+    return ('<svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" '
+            f'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{_ICON[slug]}</svg>')
+
+
 CATEGORIES = [
-    {"slug": "print3d", "title": "הדפסת תלת־ממד", "machine": "Bambu A1", "desc": "קובצי STL מוכנים להדפסה"},
+    {"slug": "print3d", "title": "הדפסת תלת־ממד", "machine": "Bambu A1", "desc": "קובצי STL ו-3MF מוכנים להדפסה"},
     {"slug": "textile", "title": "סריגה ורקמה", "machine": "KH-840 · bernette b70", "desc": "דוגמאות לסריגה, רקמה וטקסטיל"},
     {"slug": "laser", "title": "לייזר וחריטה", "machine": "AtomStack", "desc": "קווים וקטוריים לחריטה ולחיתוך"},
     {"slug": "print", "title": "דפוס ואריזה", "machine": "", "desc": "גזרות אריזה וסימני הדפסה"},
     {"slug": "graphics", "title": "גרפיקה וניסויים", "machine": "", "desc": "אפקטים, קולאז' וטיפוגרפיה"},
     {"slug": "helpers", "title": "כלי עזר", "machine": "", "desc": "הכנת קבצים לפני שליחה למכונה או לתוכנה"},
 ]
+for _c in CATEGORIES:
+    _c["icon"] = _icon(_c["slug"])
+CATEGORY_BY_SLUG = {c["slug"]: c for c in CATEGORIES}
 
 TOOLS = [
     # slug, category, title, one-line description, engine function
@@ -253,12 +272,26 @@ def logout():
     return resp
 
 
+def _tools_in(cat):
+    return [t for t in CATALOG.values() if t["category"] == cat]
+
+
 @api.get("/", response_class=HTMLResponse)
 def home(request: Request):
     if (r := _need_login(request)):
         return r
-    by_cat = {c["slug"]: [t for t in CATALOG.values() if t["category"] == c["slug"]] for c in CATEGORIES}
-    return _page(request, "home.html", by_cat=by_cat)
+    counts = {c["slug"]: len(_tools_in(c["slug"])) for c in CATEGORIES}
+    return _page(request, "home.html", counts=counts)
+
+
+@api.get("/room/{cat}", response_class=HTMLResponse)
+def room(request: Request, cat: str):
+    if (r := _need_login(request)):
+        return r
+    c = CATEGORY_BY_SLUG.get(cat)
+    if not c:
+        return _page(request, "404.html")
+    return _page(request, "room.html", room=c, tools=_tools_in(cat))
 
 
 @api.get("/tool/{slug}", response_class=HTMLResponse)

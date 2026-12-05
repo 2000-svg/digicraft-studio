@@ -96,3 +96,27 @@ summary{cursor:pointer;font-weight:600;color:var(--muted)}
 .note{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:0;font-size:14px}
 .notes{margin:8px 0 0;padding-inline-start:20px;font-size:14px;text-align:start;max-width:520px}
 .notes li{margin:2px 0}
+
+/* חדרים */
+.hello{margin:12px 0 18px}
+.rooms{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:var(--gap)}
+.room-tile{display:grid;grid-template-columns:auto 1fr;grid-template-rows:1fr auto;column-gap:16px;row-gap:10px;align-items:center;
+  padding:20px;background:var(--surface);border:1px solid var(--soft);border-radius:var(--radius);color:var(--ink);text-decoration:none;
+  transition:border-color .15s, transform .15s, box-shadow .15s}
+.room-tile:hover{border-color:var(--accent);transform:translateY(-2px);box-shadow:0 6px 18px rgba(50,30,42,.07)}
+.room-tile:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.room-icon{display:inline-grid;place-items:center;width:56px;height:56px;border-radius:50%;background:var(--bg);border:1px solid var(--soft);color:var(--accent);flex:none}
+.room-tile:hover .room-icon{background:var(--accent);color:#fff;border-color:var(--accent)}
+.room-text{display:flex;flex-direction:column;gap:2px}
+.room-text strong{font:700 19px Heebo,sans-serif}
+.room-text span{color:var(--muted);font-size:15px}
+.room-meta{grid-column:1 / -1;font-size:13px;color:var(--muted);border-top:1px solid var(--soft);padding-top:10px}
+.room-head{display:flex;gap:16px;align-items:center;margin-bottom:12px}
+.room-head .room-icon{width:64px;height:64px}
+.room-head .muted{margin:0}
+.chips a[aria-current="page"]{background:var(--accent);border-color:var(--accent);color:#fff}
+@media (max-width:760px){
+  .rooms{grid-template-columns:1fr;gap:12px}
+  .room-tile{padding:16px}
+  .room-icon{width:48px;height:48px}
+}

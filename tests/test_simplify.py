@@ -89,7 +89,7 @@ def test_tool_run_without_simplify_has_no_extra_file(client, test_image):
 
 
 def test_svg_simplify_helper_tool(client):
-    assert "פישוט SVG" in client.get("/").text
+    assert "פישוט SVG" in client.get("/room/helpers").text
     r = client.post("/tool/svg-simplify", data={"simplify": "strong"},
                     files={"image": ("big.svg", _wiggly_svg().encode(), "image/svg+xml")})
     assert r.status_code == 200
