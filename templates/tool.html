@@ -51,7 +51,7 @@
     </details>
     {% endif %}
     {% if error %}<p class="alert">{{ error }}</p>{% endif %}
-    <button class="primary">{{ 'פישוט' if tool.svg_only else 'יצירה' }}</button>
+    <button class="primary">{{ tool.button or 'יצירה' }}</button>
   </form>
   <section class="card result">
     {% if result %}
@@ -67,6 +67,7 @@
         <tr><td>גודל</td><td>{{ r.before.kb }} KB</td><td>{{ r.after.kb }} KB</td></tr>
       </table>
       {% endfor %}
+      {% if result.notes %}<ul class="notes">{% for n in result.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
       <p class="muted small">נשמר בגלריה · {{ result.seconds }} שניות</p>
     {% else %}
       <img class="placeholder" src="/static/{{ tool.sample }}" alt="">

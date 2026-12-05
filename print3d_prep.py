@@ -1,0 +1,245 @@
+"""
+הכנת קובץ SVG של קווים להדפסת תלת־ממד (למשל ב-Bambu A1).
+
+מה זה עושה:
+1. קורא כל צורה בקובץ: צורה ממולאת, או קו (stroke) שהופך לצורה לפי עובי הקו.
+2. מקטין או מגדיל את הציור לרוחב שבחרת במילימטרים.
+3. מעבה קווים שדקים מהמינימום שהדיזה יכולה להדפיס.
+4. מחלק את הצורות לשכבות כך שבתוך כל שכבה אין חיתוכים, וכל שתי צורות רחוקות זו מזו לפחות במרווח שבחרת.
+5. מייצא: SVG במילימטרים עם שכבה לכל קבוצה, וקובץ 3MF שבו כל שכבה היא גוף נפרד בגובה משלה, על לוח בסיס.
+
+רקע (צורה שמכסה את רוב הציור) מושמט אוטומטית.
+"""
+import io
+import math
+import re
+
+import numpy as np
+from shapely.geometry import LineString, Polygon, box
+from shapely.ops import unary_union
+from shapely.strtree import STRtree
+from shapely.validation import make_valid
+
+import simplify
+
+# צבעים שונים לכל שכבה (אותם צבעים כמו שכבות LightBurn, נוח גם ב-Bambu Studio)
+LAYER_COLORS = ["#0000FF", "#FF0000", "#00A000", "#D0A000", "#FF8000", "#00B0C0", "#FF00FF", "#7F7F7F",
+                "#0000A0", "#A00000", "#006000", "#A0A000", "#C06000", "#0080FF", "#A000A0", "#000000"]
+
+_ELEM = re.compile(r"<(path|polygon|polyline|rect|circle|ellipse|line)\b([^>]*)>", re.S)
+_ATTR = re.compile(r'([\w:-]+)\s*=\s*"([^"]*)"')
+
+
+def _css_classes(svg):
+    rules = {}
+    for block in re.findall(r"<style[^>]*>(.*?)</style>", svg, re.S):
+        block = re.sub(r"<!\[CDATA\[|\]\]>", "", block)
+        for sel, body in re.findall(r"([^{}]+)\{([^}]*)\}", block):
+            props = dict(p.split(":", 1) for p in body.split(";") if ":" in p)
+            props = {k.strip(): v.strip() for k, v in props.items()}
+            for s in sel.split(","):
+                s = s.strip()
+                if s.startswith("."):
+                    rules.setdefault(s[1:], {}).update(props)
+    return rules
+
+
+def _style(attrs, classes):
+    st = {}
+    for c in attrs.get("class", "").split():
+        st.update(classes.get(c, {}))
+    for k in ("fill", "stroke", "stroke-width", "fill-rule", "display"):
+        if k in attrs:
+            st[k] = attrs[k]
+    for p in attrs.get("style", "").split(";"):
+        if ":" in p:
+            k, v = p.split(":", 1)
+            st[k.strip()] = v.strip()
+    return st
+
+
+def _num(v, default=0.0):
+    m = re.match(r"\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)", v or "")
+    return float(m.group(1)) if m else default
+
+
+def _rings(tag, a):
+    """מחזיר (רשימת תת-נתיבים כנקודות, האם סגורים)."""
+    if tag == "path":
+        parsed = simplify._parse_path(a.get("d", ""), 0.02)
+        return [(s["pts"], s["closed"]) for s in parsed[0]] if parsed else []
+    if tag in ("polygon", "polyline"):
+        n = [float(x) for x in simplify._NUM.findall(a.get("points", ""))]
+        return [(list(zip(n[0::2], n[1::2])), tag == "polygon")]
+    if tag == "rect":
+        x, y, w, h = (_num(a.get(k)) for k in ("x", "y", "width", "height"))
+        return [([(x, y), (x + w, y), (x + w, y + h), (x, y + h)], True)]
+    if tag in ("circle", "ellipse"):
+        cx, cy = _num(a.get("cx")), _num(a.get("cy"))
+        rx = _num(a.get("r", a.get("rx")))
+        ry = _num(a.get("r", a.get("ry", a.get("rx"))))
+        return [([(cx + rx * math.cos(t), cy + ry * math.sin(t)) for t in np.linspace(0, 2 * math.pi, 72, endpoint=False)], True)]
+    if tag == "line":
+        return [([(_num(a.get("x1")), _num(a.get("y1"))), (_num(a.get("x2")), _num(a.get("y2")))], False)]
+    return []
+
+
+def read_shapes(svg):
+    """כל הצורות בקובץ כגאומטריות shapely, ביחידות של הקובץ. מחזיר גם כמה אלמנטים דולגו."""
+    classes = _css_classes(svg)
+    shapes, skipped = [], 0
+    body = re.sub(r"<defs\b.*?</defs>", "", svg, flags=re.S)
+    for m in _ELEM.finditer(body):
+        tag, raw = m.group(1), m.group(2)
+        a = dict(_ATTR.findall(raw))
+        if "transform" in a:
+            skipped += 1
+            continue
+        st = _style(a, classes)
+        if st.get("display") == "none":
+            continue
+        fill = st.get("fill", "#000")  # ברירת המחדל של SVG היא מילוי שחור
+        stroke = st.get("stroke", "none")
+        sw = _num(st.get("stroke-width"), 1.0)
+        filled = fill not in ("none", "transparent") and tag != "line"
+        geoms = []
+        rings = _rings(tag, a)
+        if filled:
+            g = None
+            for pts, _closed in rings:
+                if len(pts) < 3:
+                    continue
+                p = make_valid(Polygon(pts))
+                if p.is_empty:
+                    continue
+                g = p if g is None else g.symmetric_difference(p)
+            if g is not None and not g.is_empty:
+                geoms.append(make_valid(g))
+        if stroke not in ("none", "transparent") and sw > 0:
+            for pts, closed in rings:
+                if len(pts) >= 2:
+                    line = LineString(pts + ([pts[0]] if closed else []))
+                    geoms.append(line.buffer(sw / 2, cap_style="round", join_style="round"))
+        for g in geoms:
+            g = g.buffer(0)
+            if not g.is_empty and g.area > 0:
+                shapes.append(g)
+    return shapes, skipped
+
+
+def _thickness(g):
+    return 2 * g.area / g.length if g.length > 0 else 0
+
+
+def color_layers(shapes, gap):
+    """צביעת גרף (DSatur): שתי צורות שקרובות זו לזו פחות מהמרווח לא יכולות להיות באותה שכבה."""
+    n = len(shapes)
+    tree = STRtree(shapes)
+    nbrs = [set() for _ in range(n)]
+    for i, g in enumerate(shapes):
+        for j in tree.query(g.buffer(gap * 0.999)):
+            j = int(j)
+            if j != i and g.distance(shapes[j]) < gap:
+                nbrs[i].add(j)
+                nbrs[j].add(i)
+    color = [-1] * n
+    sat = [set() for _ in range(n)]
+    for _ in range(n):
+        i = max((k for k in range(n) if color[k] < 0), key=lambda k: (len(sat[k]), len(nbrs[k]), -k))
+        c = 0
+        while c in sat[i]:
+            c += 1
+        color[i] = c
+        for j in nbrs[i]:
+            sat[j].add(c)
+    conflicts = sum(len(s) for s in nbrs) // 2
+    return color, conflicts
+
+
+def _svg_path(g):
+    polys = [g] if g.geom_type == "Polygon" else [p for p in getattr(g, "geoms", []) if p.geom_type == "Polygon"]
+    d = []
+    for p in polys:
+        for ring in [p.exterior, *p.interiors]:
+            c = list(ring.coords)[:-1]
+            if len(c) >= 3:
+                d.append("M" + " L".join(f"{x:.3f} {y:.3f}" for x, y in c) + "Z")
+    return "".join(d)
+
+
+def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_mm=1.2, margin_mm=3.0):
+    """מחזיר מילון עם svg (טקסט), threemf (bytes), ומספרים לתצוגה."""
+    shapes, skipped = read_shapes(svg)
+    if not shapes:
+        raise ValueError("no shapes")
+    allb = unary_union([s.envelope for s in shapes]).bounds
+    area_all = (allb[2] - allb[0]) * (allb[3] - allb[1])
+    # רקע: צורה אחת שמכסה את רוב הציור
+    shapes = [s for s in shapes if s.area < 0.6 * area_all] or shapes
+    x0, y0, x1, y1 = unary_union([s.envelope for s in shapes]).bounds
+    k = width_mm / max(x1 - x0, 1e-9)
+
+    # ליחידות מ"מ, עם ציר Y הפוך (ב-SVG הוא כלפי מטה, בהדפסה כלפי מעלה)
+    def to_mm(g):
+        from shapely import affinity
+        return affinity.affine_transform(g, [k, 0, 0, -k, -x0 * k, y1 * k])
+
+    shapes = [to_mm(s) for s in shapes]
+    thin_before = sum(1 for s in shapes if _thickness(s) < min_line_mm)
+    fixed = []
+    for s in shapes:
+        t = _thickness(s)
+        if t < min_line_mm:
+            s = s.buffer((min_line_mm - t) / 2, join_style="round")
+        s = s.simplify(0.02, preserve_topology=True).buffer(0)
+        if not s.is_empty:
+            fixed.append(s)
+    shapes = fixed
+    color, conflicts = color_layers(shapes, gap_mm)
+    n_layers = max(color) + 1
+    W, H = width_mm, (y1 - y0) * k
+
+    # SVG במילימטרים, שכבה לכל צבע
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" '
+           f'width="{W + 2 * margin_mm:.2f}mm" height="{H + 2 * margin_mm:.2f}mm" '
+           f'viewBox="{-margin_mm:.2f} {-margin_mm:.2f} {W + 2 * margin_mm:.2f} {H + 2 * margin_mm:.2f}">']
+    for layer in range(n_layers):
+        col = LAYER_COLORS[layer % len(LAYER_COLORS)]
+        out.append(f'<g id="Layer_{layer + 1:02d}" inkscape:groupmode="layer" inkscape:label="שכבה {layer + 1}">')
+        for s, c in zip(shapes, color):
+            if c == layer:
+                # חזרה לציר Y של SVG
+                from shapely import affinity
+                sv = affinity.affine_transform(s, [1, 0, 0, -1, 0, H])
+                out.append(f'<path d="{_svg_path(sv)}" fill="{col}" fill-rule="evenodd"/>')
+        out.append("</g>")
+    out.append("</svg>")
+    svg_out = "\n".join(out)
+
+    # 3MF: לוח בסיס + גוף לכל שכבה, כל שכבה גבוהה מהקודמת ב-step_mm
+    import trimesh
+    scene = trimesh.Scene()
+    if base_mm > 0:
+        plate = box(-margin_mm, -margin_mm, W + margin_mm, H + margin_mm)
+        scene.add_geometry(trimesh.creation.extrude_polygon(plate, base_mm), node_name="base", geom_name="base")
+    for layer in range(n_layers):
+        h = step_mm * (layer + 1)
+        meshes = []
+        for s, c in zip(shapes, color):
+            if c != layer:
+                continue
+            for p in ([s] if s.geom_type == "Polygon" else [q for q in getattr(s, "geoms", []) if q.geom_type == "Polygon"]):
+                if p.area > 0.01:
+                    m = trimesh.creation.extrude_polygon(p, h)
+                    m.apply_translation([0, 0, base_mm])
+                    meshes.append(m)
+        if meshes:
+            name = f"layer_{layer + 1:02d}"
+            scene.add_geometry(trimesh.util.concatenate(meshes), node_name=name, geom_name=name)
+    threemf = scene.export(file_type="3mf")
+    return {
+        "svg": svg_out, "threemf": threemf, "shapes": len(shapes), "layers": n_layers,
+        "conflicts": conflicts, "thickened": thin_before, "skipped": skipped,
+        "width": round(W + 2 * margin_mm, 1), "height": round(H + 2 * margin_mm, 1),
+        "max_height": round(base_mm + step_mm * n_layers, 1),
+    }
