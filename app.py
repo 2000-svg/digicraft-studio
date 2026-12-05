@@ -391,6 +391,7 @@ def clean_and_load_history():
             paths = [item.get(k) for k in ("svg_path", "png_path", "stl_path")]
             if item.get("svg_path"):
                 paths.append(item["svg_path"][:-4] + "_simple.svg")  # גרסה מפושטת, אם נוצרה
+                paths.append(item["svg_path"][:-4] + ".3mf")  # קובץ להדפסה, אם נוצר
             for p in paths:
                 if p and os.path.exists(p):
                     try:
@@ -631,7 +632,7 @@ except Exception:
     resvg_py = None
 
 
-def render_svg_to_png(svg_code, output_png_path, target_max_dim=1400):
+def render_svg_to_png(svg_code, output_png_path, target_max_dim=1400, background="#141417"):
     """ממיר SVG ל-PNG עם resvg (כולל טקסט, פונטים ותמונות מוטמעות). אם resvg לא זמין, חוזר לממיר הפשוט."""
     if resvg_py is not None:
         try:
@@ -644,7 +645,7 @@ def render_svg_to_png(svg_code, output_png_path, target_max_dim=1400):
             zoom = target_max_dim / max(vw, vh)
             png_bytes = resvg_py.svg_to_bytes(
                 svg_string=svg_code,
-                background="#141417",
+                background=background,
                 zoom=zoom,
                 font_dirs=[FONTS_DIR] if os.path.isdir(FONTS_DIR) else None,
                 font_family="Heebo",
@@ -1065,25 +1066,54 @@ def generate_pbr_and_stl(image_path, mesh_res, smooth_sigma, contrast_boost, inv
         return None, None, None, None, None, f"<p style='color:#ff5252;'>שגיאה: {str(e)}</p>"
 
 
-def generate_contours(image_path, num_levels, blur_sigma, stroke_col, bg_col, current_user):
+# צבעי השכבות של LightBurn: כל צבע נכנס לשכבה נפרדת שם
+LIGHTBURN_COLORS = ["#000000", "#0000FF", "#FF0000", "#00E000", "#D0D000", "#FF8000", "#00E0E0", "#FF00FF",
+                    "#B4B4B4", "#0000A0", "#A00000", "#00A000", "#A0A000", "#C08000", "#00A0FF", "#A000A0"]
+
+
+def generate_contours(image_path, num_levels, blur_sigma, stroke_col, bg_col, layer_every=0, layer_colors=False,
+                      current_user="guest"):
     try:
         img = ensure_clean_rgb(image_path).convert('L')
         img_array = np.array(img)
         smoothed = gaussian(img_array, sigma=blur_sigma, preserve_range=True)
         height, width = smoothed.shape
+        layer_every = int(layer_every or 0)
+        layered = layer_every > 0
 
-        svg_lines = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="100%" height="100%">']
-        svg_lines.append(f'<rect x="0" y="0" width="{width}" height="{height}" fill="{bg_col}"/>')
+        ns = ' xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"' if layered else ''
+        svg_lines = [f'<svg xmlns="http://www.w3.org/2000/svg"{ns} viewBox="0 0 {width} {height}" width="100%" height="100%">']
+        rect = f'<rect x="0" y="0" width="{width}" height="{height}" fill="{bg_col}"/>'
+        if layered:
+            # הרקע בשכבה משלו, כדי שיהיה קל להסתיר או למחוק אותו (למשל לפני חיתוך בלייזר)
+            svg_lines.append(f'<g id="Background" inkscape:groupmode="layer" inkscape:label="רקע">{rect}</g>')
+        else:
+            svg_lines.append(rect)
 
         levels = np.linspace(10, 245, num_levels)
-        for level in levels:
+        open_layer = None
+        for li, level in enumerate(levels):
+            col = stroke_col
+            if layered:
+                n = li // layer_every
+                if n != open_layer:
+                    if open_layer is not None:
+                        svg_lines.append('</g>')
+                    first, last = n * layer_every + 1, min(len(levels), (n + 1) * layer_every)
+                    svg_lines.append(f'<g id="Layer_{n + 1:02d}" inkscape:groupmode="layer" '
+                                     f'inkscape:label="שכבה {n + 1} (גבהים {first}-{last})">')
+                    open_layer = n
+                if layer_colors:
+                    col = LIGHTBURN_COLORS[n % len(LIGHTBURN_COLORS)]
             contours = measure.find_contours(smoothed, level)
             for contour in contours:
                 step = max(1, len(contour) // 180)
                 pts = contour[::step]
                 if len(pts) >= 2:
-                    path_data = "M " + " L ".join([f"{col:.1f} {row:.1f}" for row, col in pts])
-                    svg_lines.append(f'<path d="{path_data}" stroke="{stroke_col}" stroke-width="1.6" fill="none"/>')
+                    path_data = "M " + " L ".join([f"{c:.1f} {r:.1f}" for r, c in pts])
+                    svg_lines.append(f'<path d="{path_data}" stroke="{col}" stroke-width="1.6" fill="none"/>')
+        if open_layer is not None:
+            svg_lines.append('</g>')
 
         svg_lines.append('</svg>')
         svg_code = "\n".join(svg_lines)
@@ -2495,6 +2525,8 @@ with gr.Blocks(title="DigiCraft Matrix Palace") as master_studio:
                             with gr.Row():
                                 r2_c_stroke = gr.ColorPicker(value="#e86c52", label="צבע קווי גובה")
                                 r2_c_bg = gr.ColorPicker(value="#141414", label="צבע רקע")
+                            r2_c_layers = gr.Slider(minimum=0, maximum=10, step=1, value=0, label="חלוקה לשכבות: כמה גבהים בכל שכבה (0 = בלי שכבות)")
+                            r2_c_layer_cols = gr.Checkbox(value=False, label="צבע אחר לכל שכבה (כך LightBurn מפריד לשכבות)")
                             r2_c_btn = gr.Button("ייצר קווי מתאר טופוגרפיים (SVG + PNG)", variant="primary")
                         with gr.Column(scale=1):
                             r2_c_prev = gr.HTML(label="תצוגה מקדימה")
@@ -2874,7 +2906,7 @@ with gr.Blocks(title="DigiCraft Matrix Palace") as master_studio:
 
     r2_c_btn.click(
         fn=generate_contours,
-        inputs=[r2_c_img, r2_c_levels, r2_c_blur, r2_c_stroke, r2_c_bg, current_user_state],
+        inputs=[r2_c_img, r2_c_levels, r2_c_blur, r2_c_stroke, r2_c_bg, r2_c_layers, r2_c_layer_cols, current_user_state],
         outputs=[r2_c_prev, r2_c_svg, r2_c_png]
     ).then(fn=get_history_display, inputs=[current_user_state], outputs=[hist_gallery, hist_files, hist_info])
 

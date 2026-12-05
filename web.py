@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 import app as engines
+import print3d_prep
 import simplify
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -63,6 +64,7 @@ TOOLS = [
 # כלים שלא מוציאים SVG (רק STL ותמונה), אז אין מה לפשט
 NO_SVG_TOOLS = {"relief"}
 SIMPLIFY_SLUG = "svg-simplify"
+PRINT3D_SLUG = "svg-to-3d"
 SIMPLIFY_LEVELS = [{"value": k, "label": v} for k, v in simplify.LEVEL_LABELS.items()]
 
 # כמה הגדרות מוצגות מיד; השאר תחת "הגדרות מתקדמות"
@@ -143,6 +145,25 @@ def build_catalog():
         "file_field": {"name": "svg", "type": "file", "label": "קובץ SVG"},
         "image_optional": False, "basic": [], "advanced": [],
         "sample": f"samples/{SIMPLIFY_SLUG}.jpg", "can_simplify": True, "svg_only": True,
+        "button": "פישוט", "handler": "simplify",
+    }
+
+    def rng(name, label, lo, hi, step, val):
+        return {"name": name, "type": "range", "label": label, "min": lo, "max": hi, "step": step, "value": val}
+
+    p3 = [rng("width_mm", "רוחב ההדפסה (מ\"מ)", 20, 250, 1, 150),
+          rng("min_line_mm", "עובי קו מינימלי (מ\"מ)", 0.4, 3, 0.1, 0.8),
+          rng("gap_mm", "רווח מינימלי בין צורות (מ\"מ)", 0.2, 3, 0.1, 0.4),
+          rng("step_mm", "הפרש גובה בין שכבות (מ\"מ)", 0.2, 3, 0.1, 0.6),
+          rng("base_mm", "עובי לוח בסיס (מ\"מ, 0 = בלי)", 0, 5, 0.2, 1.2)]
+    tools[PRINT3D_SLUG] = {
+        "slug": PRINT3D_SLUG, "category": "print3d", "title": "SVG להדפסת תלת־ממד",
+        "desc": "מעבה קווים דקים, שומר רווח בין צורות ומחלק לשכבות בלי חיתוכים. מוציא 3MF ל-Bambu Studio",
+        "fn": None, "names": [], "fields": {f["name"]: f for f in p3},
+        "file_field": {"name": "svg", "type": "file", "label": "קובץ SVG"},
+        "image_optional": False, "basic": p3[:3], "advanced": p3[3:],
+        "sample": f"samples/{PRINT3D_SLUG}.jpg", "can_simplify": False, "svg_only": True,
+        "button": "הכנה להדפסה", "handler": "print3d",
     }
     return tools
 
@@ -294,6 +315,80 @@ def _simplify_outputs(files, level):
     return extra, report
 
 
+async def _read_svg_upload(upload):
+    """מחזיר (טקסט, None) או (None, הודעת שגיאה)."""
+    if upload is None or not upload.filename:
+        return None, "צריך להעלות קובץ SVG."
+    if os.path.splitext(upload.filename)[1].lower() != ".svg":
+        return None, "הכלי הזה מקבל רק קובצי SVG."
+    data = await upload.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        return None, "הקובץ גדול מדי (עד 15MB)."
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None, "לא הצלחתי לקרוא את הקובץ. ודאי שזה SVG רגיל (שמור כ-UTF-8)."
+    if "<svg" not in text:
+        return None, "זה לא נראה כמו קובץ SVG."
+    return text, None
+
+
+def _preview_svg(svg_text, png):
+    """PNG על רקע לבן. resvg לא מקבל גדלים במ"מ, אז מורידים אותם לתצוגה בלבד."""
+    svg_text = re.sub(r'(<svg\b[^>]*?)\s(?:width|height)="[^"]*mm"', r"\1", svg_text, count=1)
+    svg_text = re.sub(r'(<svg\b[^>]*?)\s(?:width|height)="[^"]*mm"', r"\1", svg_text, count=1)
+    try:
+        engines.render_svg_to_png(svg_text, png, target_max_dim=1400, background="#ffffff")
+        return png if os.path.isfile(png) else None
+    except Exception as ex:
+        print(f"[DigiCraft] preview failed: {ex!r}")
+        return None
+
+
+async def _run_print3d(request, tool, upload, form):
+    values = {name: _coerce(f, form.get(name)) for name, f in tool["fields"].items()}
+
+    def fail(msg):
+        return _page(request, "tool.html", tool=tool, values=values, result=None, error=msg)
+
+    text, err = await _read_svg_upload(upload)
+    if err:
+        return fail(err)
+    started = time.time()
+    try:
+        out = print3d_prep.prepare(text, **{k: float(v) for k, v in values.items()})
+    except ValueError:
+        return fail("לא מצאתי בקובץ צורות להדפסה.")
+    except Exception as ex:
+        print(f"[DigiCraft] print3d failed: {ex!r}")
+        return fail("משהו השתבש בהכנה. נסי קובץ אחר או הגדרות אחרות.")
+    os.makedirs(engines.HISTORY_DIR, exist_ok=True)
+    stem = os.path.join(engines.HISTORY_DIR, f"print3d_layers_{int(time.time() * 1000)}")
+    svg_path, mf_path = stem + ".svg", stem + ".3mf"
+    with open(svg_path, "w", encoding="utf-8") as fh:
+        fh.write(out["svg"])
+    with open(mf_path, "wb") as fh:
+        fh.write(out["threemf"])
+    png = _preview_svg(out["svg"], stem + ".png")
+    engines.save_to_history(current_user(request), "SVG להדפסת תלת־ממד", svg_path=svg_path, png_path=png)
+    notes = [
+        f"{out['shapes']} צורות חולקו ל-{out['layers']} שכבות. בתוך כל שכבה אין חיתוכים, והרווח בין צורות הוא לפחות {values['gap_mm']} מ\"מ.",
+        f"גודל: {out['width']} × {out['height']} מ\"מ, גובה מקסימלי {out['max_height']} מ\"מ.",
+    ]
+    if out["thickened"]:
+        notes.append(f"{out['thickened']} צורות היו דקות מ-{values['min_line_mm']} מ\"מ ועובו.")
+    if out["skipped"]:
+        notes.append(f"{out['skipped']} צורות עם transform דולגו. ב-Inkscape: לבחור הכול ואז Path ← Object to Path ושמירה מחדש.")
+    result = {
+        "png": os.path.basename(png) if png else None,
+        "downloads": [{"name": os.path.basename(mf_path), "kind": "3MF"},
+                      {"name": os.path.basename(svg_path), "kind": "SVG בשכבות"}],
+        "simplified": [], "notes": notes,
+        "seconds": round(time.time() - started, 1),
+    }
+    return _page(request, "tool.html", tool=tool, values=values, result=result, error=None)
+
+
 async def _run_svg_simplify(request, tool, upload, form):
     level = _level(form.get("simplify"))
     if level == "none":
@@ -303,19 +398,9 @@ async def _run_svg_simplify(request, tool, upload, form):
     def fail(msg):
         return _page(request, "tool.html", tool=tool, values=values, result=None, error=msg)
 
-    if upload is None or not upload.filename:
-        return fail("צריך להעלות קובץ SVG.")
-    if os.path.splitext(upload.filename)[1].lower() != ".svg":
-        return fail("הכלי הזה מקבל רק קובצי SVG.")
-    data = await upload.read(MAX_UPLOAD_BYTES + 1)
-    if len(data) > MAX_UPLOAD_BYTES:
-        return fail("הקובץ גדול מדי (עד 15MB).")
-    try:
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return fail("לא הצלחתי לקרוא את הקובץ. ודאי שזה SVG רגיל (שמור כ-UTF-8).")
-    if "<svg" not in text:
-        return fail("זה לא נראה כמו קובץ SVG.")
+    text, err = await _read_svg_upload(upload)
+    if err:
+        return fail(err)
 
     started = time.time()
     os.makedirs(engines.HISTORY_DIR, exist_ok=True)
@@ -327,11 +412,8 @@ async def _run_svg_simplify(request, tool, upload, form):
     if not extra:
         return fail("משהו השתבש בפישוט. נסי רמה אחרת.")
     simple = os.path.join(engines.HISTORY_DIR, extra[0]["name"])
-    try:
-        engines.render_svg_to_png(open(simple, encoding="utf-8").read(), png, target_max_dim=1400)
-    except Exception as ex:
-        print(f"[DigiCraft] preview failed: {ex!r}")
-        png = None
+    # רקע לבן: בקובץ שהגיע מבחוץ הקווים לרוב שחורים
+    png = _preview_svg(open(simple, encoding="utf-8").read(), png)
     engines.save_to_history(current_user(request), "פישוט SVG", svg_path=src,
                             png_path=png if png and os.path.isfile(png) else None)
     result = {
@@ -351,8 +433,10 @@ async def tool_run(request: Request, slug: str, image: UploadFile | None = File(
     if not tool:
         return _page(request, "404.html")
     form = await request.form()
-    if tool.get("svg_only"):
+    if tool.get("handler") == "simplify":
         return await _run_svg_simplify(request, tool, image, form)
+    if tool.get("handler") == "print3d":
+        return await _run_print3d(request, tool, image, form)
     user = current_user(request)
     level = _level(form.get("simplify"))
     values = {"simplify": level}
@@ -440,6 +524,8 @@ def gallery(request: Request):
                 files.append({"name": os.path.basename(p), "kind": key.split("_")[0].upper()})
                 if key == "svg_path" and os.path.isfile(p[:-4] + "_simple.svg"):
                     files.append({"name": os.path.basename(p[:-4] + "_simple.svg"), "kind": "SVG מפושט"})
+                if key == "svg_path" and os.path.isfile(p[:-4] + ".3mf"):
+                    files.append({"name": os.path.basename(p[:-4] + ".3mf"), "kind": "3MF"})
         if files:
             png = next((f["name"] for f in files if f["kind"] == "PNG"), None)
             items.append({"title": hebrew_label(it.get("room", "")), "date": it.get("date", ""), "png": png, "files": files})

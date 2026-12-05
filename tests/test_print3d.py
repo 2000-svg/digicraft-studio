@@ -1,0 +1,91 @@
+"""בדיקות: פישוט קבצים מ-Inkscape, התאמת דף, שכבות בקווי גובה, והכנה להדפסת תלת־ממד."""
+import io
+import re
+import zipfile
+
+import pytest
+
+import print3d_prep
+import simplify
+
+# קובץ בסגנון Inkscape: פקודות יחסיות, עקומות, הציור רחוק מחוץ לדף, קווים דקים ממולאים
+OFFPAGE = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000000 500000" width="1000000" height="500000">'
+           '<style>.a{fill:#692b1e}</style>'
+           + "".join(
+               f'<path class="a" style="opacity:1;vector-effect:none;fill:#692b1e" d="m -300000,{-900000 + i * 3} '
+               + " ".join("c 1,0 2,0.01 3,0" for _ in range(60)) + " v 0.8 "
+               + " ".join("c -1,0 -2,-0.01 -3,0" for _ in range(60)) + ' z"/>'
+               for i in range(8))
+           + '</svg>')
+
+
+def test_offpage_drawing_is_moved_onto_page():
+    bbox = simplify.drawing_bbox(OFFPAGE)
+    assert bbox[0] == pytest.approx(-300000) and bbox[1] == pytest.approx(-900000)
+    out = simplify.simplify_svg(OFFPAGE, "medium")
+    vb = [float(x) for x in re.search(r'viewBox="([^"]+)"', out).group(1).split()]
+    assert vb[0] < -300000 < vb[0] + vb[2] and vb[2] < 1000
+
+
+def test_relative_curves_are_simplified_without_collapsing_thin_shapes():
+    out = simplify.simplify_svg(OFFPAGE, "strong")
+    assert simplify.stats(out)["points"] < simplify.stats(OFFPAGE)["points"] / 3
+    assert "vector-effect" not in out and "fill:#692b1e" in out
+    # every thin shape is still there and still has some area
+    shapes, _ = print3d_prep.read_shapes(out)
+    assert len(shapes) == 8 and all(s.area > 50 for s in shapes)
+
+
+def test_contours_layers(app, test_image):
+    out = app.generate_contours(test_image, 9, 3.0, "#e86c52", "#141414", 3, True, "guest")
+    svg = open(out[1], encoding="utf-8").read()
+    assert svg.count('inkscape:groupmode="layer"') == 1 + 3  # רקע + 3 שכבות
+    assert 'stroke="#0000FF"' in svg and 'stroke="#FF0000"' in svg
+    plain = open(app.generate_contours(test_image, 9, 3.0, "#e86c52", "#141414", 0, False, "guest")[1], encoding="utf-8").read()
+    assert "groupmode" not in plain
+
+
+def _crossing_lines():
+    # שני קווים שחוצים זה את זה + קו שלישי רחוק, + רקע
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+            '<rect width="100" height="100" fill="#111"/>'
+            '<path d="M10 50 L90 50" stroke="#000" stroke-width="0.2" fill="none"/>'
+            '<path d="M50 10 L50 90" stroke="#000" stroke-width="0.2" fill="none"/>'
+            '<path d="M10 95 L90 95" stroke="#000" stroke-width="0.2" fill="none"/></svg>')
+
+
+def test_print3d_layers_have_no_crossings_and_respect_gap():
+    out = print3d_prep.prepare(_crossing_lines(), width_mm=80, min_line_mm=0.8, gap_mm=0.5)
+    assert out["shapes"] == 3 and out["layers"] == 2 and out["thickened"] == 3
+    shapes, _ = print3d_prep.read_shapes(out["svg"])
+    groups = re.findall(r'<g id="Layer_\d+"[^>]*>(.*?)</g>', out["svg"], re.S)
+    for g in groups:
+        layer_shapes, _ = print3d_prep.read_shapes(f'<svg>{g}</svg>')
+        for i, a in enumerate(layer_shapes):
+            assert a.length / 2 > 1  # thickened shapes are real, not slivers
+            for b in layer_shapes[i + 1:]:
+                assert a.distance(b) >= 0.5 - 1e-6
+    z = zipfile.ZipFile(io.BytesIO(out["threemf"]))
+    assert any(n.endswith(".model") for n in z.namelist())
+
+
+@pytest.fixture(scope="module")
+def client(app):
+    import web
+    from fastapi.testclient import TestClient
+    c = TestClient(web.api)
+    r = c.post("/login", data={"username": "mai", "password": "TestPass12345", "next": "/"}, follow_redirects=False)
+    assert r.status_code == 303
+    return c
+
+
+def test_print3d_tool_page_and_run(client):
+    r = client.get("/tool/svg-to-3d")
+    assert r.status_code == 200 and "רווח מינימלי" in r.text
+    r = client.post("/tool/svg-to-3d", data={"width_mm": "80", "min_line_mm": "0.8", "gap_mm": "0.5"},
+                    files={"image": ("lines.svg", _crossing_lines().encode(), "image/svg+xml")})
+    assert r.status_code == 200
+    mf = re.search(r'/files/(print3d_layers_\d+\.3mf)\?download=1', r.text)
+    assert mf and "2 שכבות" in r.text
+    assert client.get(f"/files/{mf.group(1)}").status_code == 200
+    assert mf.group(1) in client.get("/gallery").text

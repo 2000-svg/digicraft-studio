@@ -94,3 +94,5 @@ summary{cursor:pointer;font-weight:600;color:var(--muted)}
 .stats th,.stats td{padding:4px 12px;text-align:center;border-bottom:1px solid var(--soft)}
 .stats td:first-child{text-align:start;color:var(--muted)}
 .note{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:0;font-size:14px}
+.notes{margin:8px 0 0;padding-inline-start:20px;font-size:14px;text-align:start;max-width:520px}
+.notes li{margin:2px 0}
