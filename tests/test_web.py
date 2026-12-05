@@ -45,12 +45,18 @@ def test_open_redirect_blocked(client):
     assert r.headers["location"] == "/"
 
 
-def test_home_lists_all_tools(client):
+def test_home_shows_rooms_and_rooms_list_their_tools(client):
     _login(client)
-    r = client.get("/")
     import web
+    home = client.get("/").text
+    assert "/tool/" not in home  # בדף הבית רואים רק חדרים, לא את כל הכלים
+    for c in web.CATEGORIES:
+        assert f'/room/{c["slug"]}' in home
     for t in web.CATALOG.values():
-        assert f'/tool/{t["slug"]}' in r.text
+        room = client.get(f'/room/{t["category"]}').text
+        assert f'/tool/{t["slug"]}' in room
+    assert client.get("/room/nope").status_code == 200 and "/tool/" not in client.get("/room/nope").text
+    assert client.get("/tool/contours").text.count('href="/room/laser"') >= 1
 
 
 def test_run_tool_and_download(client):
