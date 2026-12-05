@@ -360,8 +360,10 @@ async def _run_print3d(request, tool, upload, form):
     except ValueError:
         return fail("לא מצאתי בקובץ צורות להדפסה.")
     except Exception as ex:
-        print(f"[DigiCraft] print3d failed: {ex!r}")
-        return fail("משהו השתבש בהכנה. נסי קובץ אחר או הגדרות אחרות.")
+        import traceback
+        traceback.print_exc()
+        # פרט טכני קצר, כדי שצילום מסך של השגיאה יספיק לאבחון
+        return fail(f"משהו השתבש בהכנה. נסי קובץ אחר או הגדרות אחרות. (פרט טכני: {type(ex).__name__}: {str(ex)[:120]})")
     os.makedirs(engines.HISTORY_DIR, exist_ok=True)
     stem = os.path.join(engines.HISTORY_DIR, f"print3d_layers_{int(time.time() * 1000)}")
     svg_path, mf_path = stem + ".svg", stem + ".3mf"

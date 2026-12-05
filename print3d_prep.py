@@ -167,6 +167,30 @@ def _svg_path(g):
     return "".join(d)
 
 
+def _extrude(poly, height):
+    """מחלץ מצולע לגוף תלת־ממדי. קודם עם trimesh (earcut), ואם אין, עם החלוקה למשולשים של shapely."""
+    import trimesh
+    try:
+        return trimesh.creation.extrude_polygon(poly, height)
+    except Exception:
+        import shapely
+        tris = [t for t in shapely.constrained_delaunay_triangles(poly).geoms if t.area > 0]
+        index, verts, faces = {}, [], []
+        for t in tris:
+            c = list(t.exterior.coords)[:3]
+            if Polygon(c).exterior.is_ccw is False:
+                c = c[::-1]
+            f = []
+            for v in c:
+                key = (round(v[0], 6), round(v[1], 6))
+                if key not in index:
+                    index[key] = len(verts)
+                    verts.append(key)
+                f.append(index[key])
+            faces.append(f)
+        return trimesh.creation.extrude_triangulation(np.array(verts), np.array(faces), height)
+
+
 def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_mm=1.2, margin_mm=3.0):
     """מחזיר מילון עם svg (טקסט), threemf (bytes), ומספרים לתצוגה."""
     shapes, skipped = read_shapes(svg)
@@ -221,7 +245,7 @@ def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_
     scene = trimesh.Scene()
     if base_mm > 0:
         plate = box(-margin_mm, -margin_mm, W + margin_mm, H + margin_mm)
-        scene.add_geometry(trimesh.creation.extrude_polygon(plate, base_mm), node_name="base", geom_name="base")
+        scene.add_geometry(_extrude(plate, base_mm), node_name="base", geom_name="base")
     for layer in range(n_layers):
         h = step_mm * (layer + 1)
         meshes = []
@@ -230,7 +254,7 @@ def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_
                 continue
             for p in ([s] if s.geom_type == "Polygon" else [q for q in getattr(s, "geoms", []) if q.geom_type == "Polygon"]):
                 if p.area > 0.01:
-                    m = trimesh.creation.extrude_polygon(p, h)
+                    m = _extrude(p, h)
                     m.apply_translation([0, 0, base_mm])
                     meshes.append(m)
         if meshes:
