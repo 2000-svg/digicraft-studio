@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 import app as engines
+import simplify
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
@@ -37,6 +38,7 @@ CATEGORIES = [
     {"slug": "laser", "title": "לייזר וחריטה", "machine": "AtomStack", "desc": "קווים וקטוריים לחריטה ולחיתוך"},
     {"slug": "print", "title": "דפוס ואריזה", "machine": "", "desc": "גזרות אריזה וסימני הדפסה"},
     {"slug": "graphics", "title": "גרפיקה וניסויים", "machine": "", "desc": "אפקטים, קולאז' וטיפוגרפיה"},
+    {"slug": "helpers", "title": "כלי עזר", "machine": "", "desc": "הכנת קבצים לפני שליחה למכונה או לתוכנה"},
 ]
 
 TOOLS = [
@@ -57,6 +59,11 @@ TOOLS = [
     ("xerox", "graphics", "קולאז' צילום", "הדפס מכונת צילום עם ברקוד וטקסט", "generate_xerox_collage"),
     ("gentype", "graphics", "טיפוגרפיה", "אותיות גנרטיביות בעברית ובאנגלית", "generate_gentype_typography"),
 ]
+
+# כלים שלא מוציאים SVG (רק STL ותמונה), אז אין מה לפשט
+NO_SVG_TOOLS = {"relief"}
+SIMPLIFY_SLUG = "svg-simplify"
+SIMPLIFY_LEVELS = [{"value": k, "label": v} for k, v in simplify.LEVEL_LABELS.items()]
 
 # כמה הגדרות מוצגות מיד; השאר תחת "הגדרות מתקדמות"
 BASIC_FIELDS = 3
@@ -126,7 +133,17 @@ def build_catalog():
             "image_optional": fn == "generate_panel_connector",
             "basic": settings[:BASIC_FIELDS], "advanced": settings[BASIC_FIELDS:],
             "sample": f"samples/{slug}.jpg",
+            "can_simplify": slug not in NO_SVG_TOOLS,
         }
+    # כלי עזר: פישוט קובץ SVG קיים (לא מנוע מ-app.py)
+    tools[SIMPLIFY_SLUG] = {
+        "slug": SIMPLIFY_SLUG, "category": "helpers", "title": "פישוט SVG",
+        "desc": "מקטין קובץ וקטורי כבד כדי ש-LightBurn, Inkscape ו-Illustrator לא ייתקעו",
+        "fn": None, "names": [], "fields": {},
+        "file_field": {"name": "svg", "type": "file", "label": "קובץ SVG"},
+        "image_optional": False, "basic": [], "advanced": [],
+        "sample": f"samples/{SIMPLIFY_SLUG}.jpg", "can_simplify": True, "svg_only": True,
+    }
     return tools
 
 
@@ -169,7 +186,7 @@ api = FastAPI(title="DigiCraft Studio", docs_url=None, redoc_url=None, openapi_u
 api.mount("/static", StaticFiles(directory=os.path.join(ROOT, "static")), name="static")
 api.mount("/fonts", StaticFiles(directory=os.path.join(ROOT, "fonts")), name="fonts")
 templates = Jinja2Templates(directory=os.path.join(ROOT, "templates"))
-templates.env.globals.update(categories=CATEGORIES)
+templates.env.globals.update(categories=CATEGORIES, simplify_levels=SIMPLIFY_LEVELS)
 
 
 def _page(request, name, **ctx):
@@ -183,9 +200,14 @@ def _need_login(request):
     return None
 
 
+def _password_missing():
+    """אם בשרת לא הוגדרה ADMIN_PASSWORD, הסיסמה היא זמנית ומופיעה רק ביומן של Render."""
+    return not os.environ.get("ADMIN_PASSWORD", "").strip()
+
+
 @api.get("/login", response_class=HTMLResponse)
 def login_page(request: Request, next: str = "/"):
-    return _page(request, "login.html", next=next, error=None)
+    return _page(request, "login.html", next=next, error=None, no_password=_password_missing())
 
 
 @api.post("/login")
@@ -195,7 +217,7 @@ def login_submit(request: Request, username: str = Form(""), password: str = For
     if user == "guest" or users.get(user, {}).get("role") != "admin":
         locked = engines._login_locked((username or "").strip().lower())
         error = "יותר מדי ניסיונות. נסי שוב בעוד 15 דקות." if locked else "שם משתמש או סיסמה שגויים."
-        return _page(request, "login.html", next=next, error=error)
+        return _page(request, "login.html", next=next, error=error, no_password=_password_missing())
     target = next if next.startswith("/") and not next.startswith("//") else "/"
     resp = RedirectResponse(target, status_code=303)
     resp.set_cookie(SESSION_COOKIE, make_session(user), max_age=SESSION_TTL, httponly=True,
@@ -249,6 +271,78 @@ def _coerce(field, raw):
     return str(raw)[:300]
 
 
+def _level(raw):
+    return raw if raw in simplify.LEVELS else "none"
+
+
+def _simplify_outputs(files, level):
+    """יוצר גרסה מפושטת לכל SVG שנוצר. מחזיר הורדות נוספות ומספרים של לפני/אחרי."""
+    extra, report = [], []
+    if level == "none":
+        return extra, report
+    for f in files:
+        if not f.endswith(".svg") or f.endswith("_simple.svg"):
+            continue
+        dst = f[:-4] + "_simple.svg"
+        try:
+            before, after = simplify.simplify_file(f, dst, level)
+        except Exception as ex:
+            print(f"[DigiCraft] simplify failed for {f}: {ex!r}")
+            continue
+        extra.append({"name": os.path.basename(dst), "kind": "SVG מפושט"})
+        report.append({"before": before, "after": after})
+    return extra, report
+
+
+async def _run_svg_simplify(request, tool, upload, form):
+    level = _level(form.get("simplify"))
+    if level == "none":
+        level = "medium"
+    values = {"simplify": level}
+
+    def fail(msg):
+        return _page(request, "tool.html", tool=tool, values=values, result=None, error=msg)
+
+    if upload is None or not upload.filename:
+        return fail("צריך להעלות קובץ SVG.")
+    if os.path.splitext(upload.filename)[1].lower() != ".svg":
+        return fail("הכלי הזה מקבל רק קובצי SVG.")
+    data = await upload.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        return fail("הקובץ גדול מדי (עד 15MB).")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return fail("לא הצלחתי לקרוא את הקובץ. ודאי שזה SVG רגיל (שמור כ-UTF-8).")
+    if "<svg" not in text:
+        return fail("זה לא נראה כמו קובץ SVG.")
+
+    started = time.time()
+    os.makedirs(engines.HISTORY_DIR, exist_ok=True)
+    stem = os.path.join(engines.HISTORY_DIR, f"svg_simplify_{int(time.time() * 1000)}")
+    src, png = stem + ".svg", stem + ".png"
+    with open(src, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    extra, report = _simplify_outputs([src], level)
+    if not extra:
+        return fail("משהו השתבש בפישוט. נסי רמה אחרת.")
+    simple = os.path.join(engines.HISTORY_DIR, extra[0]["name"])
+    try:
+        engines.render_svg_to_png(open(simple, encoding="utf-8").read(), png, target_max_dim=1400)
+    except Exception as ex:
+        print(f"[DigiCraft] preview failed: {ex!r}")
+        png = None
+    engines.save_to_history(current_user(request), "פישוט SVG", svg_path=src,
+                            png_path=png if png and os.path.isfile(png) else None)
+    result = {
+        "png": os.path.basename(png) if png and os.path.isfile(png) else None,
+        "downloads": extra + [{"name": os.path.basename(src), "kind": "SVG מקורי"}],
+        "simplified": report,
+        "seconds": round(time.time() - started, 1),
+    }
+    return _page(request, "tool.html", tool=tool, values=values, result=result, error=None)
+
+
 @api.post("/tool/{slug}", response_class=HTMLResponse)
 async def tool_run(request: Request, slug: str, image: UploadFile | None = File(None)):
     if (r := _need_login(request)):
@@ -257,8 +351,11 @@ async def tool_run(request: Request, slug: str, image: UploadFile | None = File(
     if not tool:
         return _page(request, "404.html")
     form = await request.form()
+    if tool.get("svg_only"):
+        return await _run_svg_simplify(request, tool, image, form)
     user = current_user(request)
-    values = {}
+    level = _level(form.get("simplify"))
+    values = {"simplify": level}
     tmpdir = tempfile.mkdtemp(prefix="dc_upload_")
     try:
         args = []
@@ -303,9 +400,11 @@ async def tool_run(request: Request, slug: str, image: UploadFile | None = File(
             if isinstance(o, str) and os.path.isfile(o) and o not in files:
                 if os.path.abspath(o).startswith(os.path.abspath(engines.HISTORY_DIR)):
                     files.append(o)
+        extra, report = _simplify_outputs(files, level)
         result = {
             "png": next((os.path.basename(f) for f in files if f.endswith(".png")), None),
-            "downloads": [{"name": os.path.basename(f), "kind": os.path.splitext(f)[1][1:].upper()} for f in files],
+            "downloads": [{"name": os.path.basename(f), "kind": os.path.splitext(f)[1][1:].upper()} for f in files] + extra,
+            "simplified": report,
             "seconds": round(time.time() - started, 1),
         }
         return _page(request, "tool.html", tool=tool, values=values, result=result, error=None)
@@ -321,7 +420,11 @@ def get_file(request: Request, name: str, download: int = 0):
     path = os.path.join(engines.HISTORY_DIR, safe)
     if safe != name or not os.path.isfile(path):
         return HTMLResponse("לא נמצא", status_code=404)
-    return FileResponse(path, filename=safe if download else None)
+    resp = FileResponse(path, filename=safe if download else None)
+    if safe.endswith(".svg"):
+        # קובץ SVG יכול להכיל סקריפט; מגישים אותו "בארגז חול" כדי שלא ירוץ באתר
+        resp.headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+    return resp
 
 
 @api.get("/gallery", response_class=HTMLResponse)
@@ -335,6 +438,8 @@ def gallery(request: Request):
             p = it.get(key)
             if p and os.path.isfile(p):
                 files.append({"name": os.path.basename(p), "kind": key.split("_")[0].upper()})
+                if key == "svg_path" and os.path.isfile(p[:-4] + "_simple.svg"):
+                    files.append({"name": os.path.basename(p[:-4] + "_simple.svg"), "kind": "SVG מפושט"})
         if files:
             png = next((f["name"] for f in files if f["kind"] == "PNG"), None)
             items.append({"title": hebrew_label(it.get("room", "")), "date": it.get("date", ""), "png": png, "files": files})
