@@ -1,0 +1,93 @@
+"""בדיקות לממשק החדש: כניסה, הרצת כלי, הורדות וגלריה."""
+import io
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+
+@pytest.fixture(scope="module")
+def client(app):
+    import web
+    return TestClient(web.api)
+
+
+def _png_bytes():
+    buf = io.BytesIO()
+    img = Image.new("RGB", (120, 120), "white")
+    img.paste((176, 23, 58), (30, 30, 90, 90))
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+def _login(client):
+    r = client.post("/login", data={"username": "mai", "password": "TestPass12345", "next": "/"}, follow_redirects=False)
+    assert r.status_code == 303
+
+
+def test_pages_require_login(client):
+    client.cookies.clear()
+    for path in ("/", "/gallery", "/tool/contours", "/files/anything.png"):
+        r = client.get(path, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"].startswith("/login")
+
+
+def test_wrong_password_rejected(client):
+    client.cookies.clear()
+    r = client.post("/login", data={"username": "mai", "password": "nope", "next": "/"})
+    assert "שגויים" in r.text
+    client.cookies.clear()
+
+
+def test_open_redirect_blocked(client):
+    client.cookies.clear()
+    r = client.post("/login", data={"username": "mai", "password": "TestPass12345", "next": "//evil.com"}, follow_redirects=False)
+    assert r.headers["location"] == "/"
+
+
+def test_home_lists_all_tools(client):
+    _login(client)
+    r = client.get("/")
+    import web
+    for t in web.CATALOG.values():
+        assert f'/tool/{t["slug"]}' in r.text
+
+
+def test_run_tool_and_download(client):
+    _login(client)
+    r = client.post("/tool/contours", files={"image": ("a.png", _png_bytes(), "image/png")})
+    assert r.status_code == 200 and "הורדת SVG" in r.text
+    import re
+    name = re.search(r'/files/([^"?]+\.svg)\?download=1', r.text).group(1)
+    d = client.get(f"/files/{name}?download=1")
+    assert d.status_code == 200 and b"<svg" in d.content
+
+
+def test_run_without_image_shows_error(client):
+    _login(client)
+    r = client.post("/tool/contours")
+    assert "צריך להעלות תמונה" in r.text
+
+
+def test_non_image_upload_rejected(client):
+    _login(client)
+    r = client.post("/tool/contours", files={"image": ("x.exe", b"MZ", "application/octet-stream")})
+    assert "רק תמונות" in r.text
+
+
+def test_path_traversal_blocked(client):
+    _login(client)
+    assert client.get("/files/..%2Fusers.json").status_code == 404
+
+
+def test_gallery_shows_creations(client):
+    _login(client)
+    r = client.get("/gallery")
+    assert r.status_code == 200 and "shot" in r.text
+
+
+def test_hebrew_labels():
+    import web
+    assert web.hebrew_label("אריגת ז'קארד (Jacquard Weave)") == "אריגת ז'קארד"
+    assert web.hebrew_label("Teletext Pattern (פסי שידור ורטרו CRT)") == "פסי שידור ורטרו CRT"
+    assert web.hebrew_label("Dark Cyber / Acid Print") == "Dark Cyber / Acid Print"

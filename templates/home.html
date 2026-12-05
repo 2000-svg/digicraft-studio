@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block body %}
+<nav class="chips" aria-label="קטגוריות">
+  {% for c in categories %}<a href="#{{ c.slug }}">{{ c.title }}</a>{% endfor %}
+</nav>
+{% for c in categories %}
+<section class="category" id="{{ c.slug }}">
+  <div class="cat-head">
+    <h2>{{ c.title }}</h2>
+    {% if c.machine %}<span class="machine">{{ c.machine }}</span>{% endif %}
+  </div>
+  <p class="muted">{{ c.desc }}</p>
+  <div class="grid">
+    {% for t in by_cat[c.slug] %}
+    <a class="tool-card" href="/tool/{{ t.slug }}">
+      <img src="/static/{{ t.sample }}" alt="" loading="lazy">
+      <div><h3>{{ t.title }}</h3><p>{{ t.desc }}</p></div>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+{% endfor %}
+{% endblock %}
