@@ -606,7 +606,44 @@ def parse_svg_path_points(d_str, ox, oy, scale):
     return subpaths
 
 
+FONTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
+
+try:
+    import resvg_py
+except Exception:
+    resvg_py = None
+
+
 def render_svg_to_png(svg_code, output_png_path, target_max_dim=1400):
+    """ממיר SVG ל-PNG עם resvg (כולל טקסט, פונטים ותמונות מוטמעות). אם resvg לא זמין, חוזר לממיר הפשוט."""
+    if resvg_py is not None:
+        try:
+            vb_match = re.search(r'viewBox="([^"]+)"', svg_code)
+            if vb_match:
+                parts = [float(x) for x in vb_match.group(1).replace(',', ' ').split()]
+                vw, vh = max(1.0, parts[2]), max(1.0, parts[3])
+            else:
+                vw, vh = 800.0, 800.0
+            zoom = target_max_dim / max(vw, vh)
+            png_bytes = resvg_py.svg_to_bytes(
+                svg_string=svg_code,
+                background="#141417",
+                zoom=zoom,
+                font_dirs=[FONTS_DIR] if os.path.isdir(FONTS_DIR) else None,
+                font_family="Heebo",
+                sans_serif_family="Heebo",
+                serif_family="Frank Ruhl Libre",
+                monospace_family="Space Mono",
+            )
+            with open(output_png_path, "wb") as f:
+                f.write(bytes(png_bytes))
+            return output_png_path
+        except Exception as ex:
+            print(f"[DigiCraft] resvg נכשל, עובר לממיר הפשוט: {ex}")
+    return _render_svg_to_png_basic(svg_code, output_png_path, target_max_dim)
+
+
+def _render_svg_to_png_basic(svg_code, output_png_path, target_max_dim=1400):
     vb_match = re.search(r'viewBox="([^"]+)"', svg_code)
     if vb_match:
         parts = [float(x) for x in vb_match.group(1).replace(',', ' ').split()]
@@ -2259,7 +2296,7 @@ def on_app_load(current_user):
 # ==========================================
 # בניית הארמון המאוחד: DigiCraft Matrix (7 אגפים)
 # ==========================================
-with gr.Blocks(title="DigiCraft Matrix Palace", theme=gr.themes.Base(), css=STITCH_CSS) as master_studio:
+with gr.Blocks(title="DigiCraft Matrix Palace") as master_studio:
 
     current_user_state = gr.State("guest")
 
@@ -2887,5 +2924,6 @@ with gr.Blocks(title="DigiCraft Matrix Palace", theme=gr.themes.Base(), css=STIT
         outputs=[gt_prev, gt_svg, gt_png]
     ).then(fn=get_history_display, inputs=[current_user_state], outputs=[hist_gallery, hist_files, hist_info])
 
-port = int(os.environ.get("PORT", 7860))
-master_studio.launch(server_name="0.0.0.0", server_port=port)
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 7860))
+    master_studio.launch(server_name="0.0.0.0", server_port=port, theme=gr.themes.Base(), css=STITCH_CSS)
