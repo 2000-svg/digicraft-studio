@@ -82,7 +82,7 @@ def test_embroidery_tool_runs_and_lands_in_gallery(client):
     assert r.status_code == 200
     m = re.search(r'/files/(embroidery_\d+)_all\.zip\?download=1', r.text)
     assert m, r.text[:2000]
-    for ext in ("pes", "dst", "exp", "jef", "vp3"):
+    for ext in ("pes", "dst", "exp", "jef", "vp3", "gcode"):
         assert f"{m.group(1)}.{ext}" in r.text
     assert "נכנס בחישוק" in r.text
     assert client.get(f"/files/{m.group(1)}.pes").status_code == 200
@@ -107,3 +107,24 @@ def test_convert_tool(client, tmp_path):
     assert "Save Stitch File" in r.text
     r = client.post("/tool/embroidery-convert", data={}, files={"image": ("x.pes", b"garbage", "application/octet-stream")})
     assert "לא הצלחתי לקרוא" in r.text
+
+
+def test_gcode_for_grbl(tmp_path):
+    import embroidery
+    pat, _ = embroidery.from_svg(SVG, width_mm=60)
+    st = embroidery.pattern_stats(pat)
+    p = embroidery.write_gcode(pat, str(tmp_path / "d.gcode"), z_per_stitch=2.5, flip_y=True)
+    lines = open(p, encoding="ascii").read().splitlines()
+    zs = [float(l[4:]) for l in lines if l.startswith("G0 Z")]
+    assert len(zs) == st["stitches"]
+    assert zs == sorted(zs) and abs(zs[1] - zs[0] - 2.5) < 1e-6  # Z עולה בסיבוב אחד לכל תפר
+    assert lines.count("M0") == st["colors"] - 1
+    assert "G21" in lines and "G90" in lines and lines[-1] == "M2"
+    xy = [tuple(float(t[1:]) for t in l.split()[1:]) for l in lines if l.startswith("G0 X")]
+    xs, ys = [a for a, b in xy], [b for a, b in xy]
+    # ממורכז סביב 0,0 ובתוך גודל הרקמה
+    assert max(xs) - min(xs) <= st["width"] + 0.5 and abs(max(xs) + min(xs)) < 3
+    # היפוך Y: הקו הדק שבראש הציור (y קטן ב-SVG) נמצא ב-Y חיובי
+    flipped = embroidery.write_gcode(pat, str(tmp_path / "n.gcode"), flip_y=False)
+    first_y = lambda path: next(float(l.split()[2][1:]) for l in open(path) if l.startswith("G0 X"))
+    assert first_y(p) == -first_y(flipped)

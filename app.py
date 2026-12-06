@@ -395,7 +395,7 @@ def clean_and_load_history():
             if item.get("png_path"):
                 stem = item["png_path"][:-4]
                 # קובצי רקמה שנשמרו ליד התצוגה
-                paths += [stem + e for e in (".dst", ".pes", ".exp", ".jef", ".vp3", "_all.zip")]
+                paths += [stem + e for e in (".dst", ".pes", ".exp", ".jef", ".vp3", ".gcode", "_all.zip")]
             for p in paths:
                 if p and os.path.exists(p):
                     try:

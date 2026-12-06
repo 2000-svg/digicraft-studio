@@ -35,6 +35,7 @@ FORMATS = [
     ("exp", "EXP (Melco, bernette, Bernina)"),
     ("jef", "JEF (Janome)"),
     ("vp3", "VP3 (Pfaff, Husqvarna Viking)"),
+    ("gcode", "G-code (מכונה ביתית עם GRBL)"),
 ]
 # פורמטים שאפשר להעלות לבדיקה והמרה
 READ_EXT = {".dst", ".pes", ".exp", ".jef", ".vp3", ".hus", ".vip", ".pec", ".xxx", ".sew", ".u01",
@@ -42,7 +43,9 @@ READ_EXT = {".dst", ".pes", ".exp", ".jef", ".vp3", ".hus", ".vip", ".pec", ".xx
             ".jpx", ".ksm", ".max", ".mit", ".new", ".pcd", ".pcm", ".pcq", ".pcs", ".phb", ".phc",
             ".shv", ".stc", ".stx", ".tap", ".tbf", ".zhs", ".zxy", ".gcode"}
 
-HOOPS = {"100x100": (100, 100), "130x180": (130, 180), "160x260": (160, 260), "200x300": (200, 300)}
+# חישוקים: המכונה של אבא (GRBL, לפי מאי), ו-bernette b70 DECO לפי אתר היצרן (L/M/S, לא נבדק מול הקופסה)
+HOOPS = {"100x150": (100, 150), "b70-L": (260, 160), "b70-M": (180, 120), "b70-S": (70, 50),
+         "100x100": (100, 100), "130x180": (130, 180), "200x300": (200, 300)}
 
 MAX_SATIN = 7.0       # מ"מ: סאטן רחב מזה רופף ונתפס; ממלאים במקום
 TRIM_JUMP = 3.0       # מ"מ: קפיצה ארוכה מזה מקבלת חיתוך חוט
@@ -432,12 +435,52 @@ def render_preview(pat, png_path, max_px=1400):
     return png_path
 
 
-def export_all(pat, stem):
-    """כותב את כל הפורמטים. מחזיר {ext: path} ונתיב ZIP של כולם."""
+def write_gcode(pat, path, z_per_stitch=10.0, flip_x=False, flip_y=True, set_origin=True):
+    """G-code למכונת רקמה ביתית עם GRBL: X/Y מזיזים את החישוק, וציר Z מסובב את המחט.
+    כל תפר: תנועה למקום ואז Z קדימה ב-z_per_stitch (סיבוב אחד של המחט). קפיצה: תנועה בלי Z.
+    החלפת צבע: M0 (עצירה עד שלוחצים המשך). הציור ממורכז סביב 0,0."""
+    sx, sy = (-1 if flip_x else 1), (-1 if flip_y else 1)
+    st = pattern_stats(pat)
+    threads = pat.threadlist or []
+    out = ["(DigiCraft Studio embroidery G-code for GRBL)",
+           f"(size {st['width']} x {st['height']} mm, {st['stitches']} stitches, {st['colors']} colors)",
+           f"(Z per stitch {z_per_stitch}, flip X {flip_x}, flip Y {flip_y})",
+           "(start with the needle up, over the centre of the hoop)",
+           "G21", "G90"]
+    if set_origin:
+        out.append("G92 X0 Y0 Z0")
+    if threads:
+        out.append(f"(thread 1: {threads[0].hex_color()})")
+    z, ti = 0.0, 0
+    for x, y, cmd in pat.stitches:
+        c = cmd & pe.COMMAND_MASK
+        X, Y = sx * x / 10, sy * y / 10
+        if c == pe.STITCH:
+            z += z_per_stitch
+            out.append(f"G0 X{X:.2f} Y{Y:.2f}")
+            out.append(f"G0 Z{z:.2f}")
+        elif c == pe.JUMP:
+            out.append(f"G0 X{X:.2f} Y{Y:.2f}")
+        elif c in (pe.COLOR_CHANGE, pe.STOP):
+            ti += 1
+            col = threads[ti].hex_color() if ti < len(threads) else "next"
+            out.append(f"(change thread {ti + 1}: {col})")
+            out.append("M0")
+    out += ["G0 X0 Y0", "M2"]
+    with open(path, "w", encoding="ascii") as fh:
+        fh.write("\n".join(out) + "\n")
+    return path
+
+
+def export_all(pat, stem, gcode=None):
+    """כותב את כל הפורמטים. מחזיר {ext: path} ונתיב ZIP של כולם. gcode: הגדרות ל-write_gcode."""
     paths = {}
     for ext, _label in FORMATS:
         p = f"{stem}.{ext}"
-        pe.write(pat, p)
+        if ext == "gcode":
+            write_gcode(pat, p, **(gcode or {}))
+        else:
+            pe.write(pat, p)
         paths[ext] = p
     zpath = f"{stem}_all.zip"
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
