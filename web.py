@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 import app as engines
+import embroidery
 import print3d_prep
 import simplify
 
@@ -51,7 +52,7 @@ def _icon(slug):
 
 CATEGORIES = [
     {"slug": "print3d", "title": "הדפסת תלת־ממד", "machine": "Bambu A1", "desc": "קובצי STL מוכנים להדפסה"},
-    {"slug": "textile", "title": "סריגה ורקמה", "machine": "KH-840 · bernette b70", "desc": "דוגמאות לסריגה, רקמה וטקסטיל"},
+    {"slug": "textile", "title": "סריגה ורקמה", "machine": "KH-840 · מכונות רקמה · Embrilliance", "desc": "דוגמאות לסריגה, קובצי רקמה וטקסטיל"},
     {"slug": "laser", "title": "לייזר וחריטה", "machine": "AtomStack", "desc": "קווים וקטוריים לחריטה ולחיתוך"},
     {"slug": "print", "title": "דפוס ואריזה", "machine": "", "desc": "גזרות אריזה וסימני הדפסה"},
     {"slug": "graphics", "title": "גרפיקה וניסויים", "machine": "", "desc": "אפקטים, קולאז' וטיפוגרפיה"},
@@ -84,6 +85,8 @@ TOOLS = [
 NO_SVG_TOOLS = {"relief"}
 SIMPLIFY_SLUG = "svg-simplify"
 PRINT3D_SLUG = "svg-to-3d"
+EMB_SLUG = "embroidery"
+EMB_CONVERT_SLUG = "embroidery-convert"
 SIMPLIFY_LEVELS = [{"value": k, "label": v} for k, v in simplify.LEVEL_LABELS.items()]
 
 # כמה הגדרות מוצגות מיד; השאר תחת "הגדרות מתקדמות"
@@ -170,7 +173,8 @@ def build_catalog():
     def rng(name, label, lo, hi, step, val):
         return {"name": name, "type": "range", "label": label, "min": lo, "max": hi, "step": step, "value": val}
 
-    p3 = [rng("width_mm", "רוחב ההדפסה (מ\"מ)", 20, 250, 1, 150),
+    # ברירות מחדל ל-Bambu A1: משטח 256 מ"מ, פיה 0.4 (קו מינימלי = שני קווי הדפסה), שכבות של 0.2 מ"מ
+    p3 = [rng("width_mm", "רוחב ההדפסה (מ\"מ)", 20, 256, 1, 150),
           rng("min_line_mm", "עובי קו מינימלי (מ\"מ)", 0.4, 3, 0.1, 0.8),
           rng("gap_mm", "רווח מינימלי בין צורות (מ\"מ)", 0.2, 3, 0.1, 0.4),
           rng("step_mm", "הפרש גובה בין שכבות (מ\"מ)", 0.2, 3, 0.1, 0.6),
@@ -183,6 +187,54 @@ def build_catalog():
         "image_optional": False, "basic": p3[:3], "advanced": p3[3:],
         "sample": f"samples/{PRINT3D_SLUG}.jpg", "can_simplify": False, "svg_only": True,
         "button": "הכנה להדפסה", "handler": "print3d",
+    }
+
+    # רקמה: קובצי תפרים ש-Embrilliance ומכונות הרקמה פותחות
+    def choice(name, label, opts, val):
+        return {"name": name, "type": "choice", "label": label, "value": val,
+                "choices": [{"value": v, "label": l} for v, l in opts]}
+
+    hoop = choice("hoop", "מכונה וחישוק (לבדיקה שהרקמה נכנסת)",
+                  [("100x150", "המכונה של אבא (GRBL) · 10 × 15 ס\"מ"),
+                   ("b70-L", "bernette b70 · חישוק L ‏26 × 16 ס\"מ"),
+                   ("b70-M", "bernette b70 · חישוק M ‏18 × 12 ס\"מ"),
+                   ("b70-S", "bernette b70 · חישוק S ‏7 × 5 ס\"מ"),
+                   ("100x100", "אחר · 10 × 10 ס\"מ"), ("130x180", "אחר · 13 × 18 ס\"מ"),
+                   ("200x300", "אחר · 20 × 30 ס\"מ")], "100x150")
+    emb = [rng("width_mm", "רוחב הרקמה (מ\"מ)", 15, 300, 1, 80),
+           rng("n_colors", "מספר צבעי חוט (לתמונה)", 2, 8, 1, 4),
+           hoop,
+           rng("angle", "זווית שורות המילוי (מעלות)", 0, 165, 15, 45),
+           rng("density", "מרווח בין שורות המילוי (מ\"מ, קטן = צפוף)", 0.3, 0.8, 0.05, 0.4),
+           rng("stitch_len", "אורך תפר במילוי (מ\"מ)", 2, 5, 0.5, 3),
+           {"name": "outline", "type": "checkbox", "label": "קו מתאר בתפר ריצה מסביב לכל מילוי", "value": True},
+           {"name": "skip_background", "type": "checkbox", "label": "לדלג על הרקע של התמונה", "value": True}]
+    gfields = [rng("z_per_stitch", "G-code: תנועת Z לכל תפר (סיבוב מחט אחד)", 0.1, 50, 0.1, 10),
+               {"name": "flip_x", "type": "checkbox", "label": "G-code: היפוך X", "value": False},
+               {"name": "flip_y", "type": "checkbox", "label": "G-code: היפוך Y", "value": True}]
+    emb += gfields
+    tools[EMB_SLUG] = {
+        "slug": EMB_SLUG, "category": "textile", "title": "קובץ רקמה מציור",
+        "desc": "הופך SVG או תמונה לקובצי תפרים: DST, PES ועוד ל-Embrilliance, ו-G-code למכונה עם GRBL",
+        "fn": None, "names": [], "fields": {f["name"]: f for f in emb},
+        "file_field": {"name": "design", "type": "file", "label": "ציור"},
+        "image_optional": False, "basic": emb[:3], "advanced": emb[3:],
+        "sample": f"samples/{EMB_SLUG}.jpg", "can_simplify": False,
+        "accept": ".svg,image/svg+xml,image/*", "pick": "בחירת SVG או תמונה",
+        "hint": "SVG (הכי מדויק), PNG או JPG, עד 15MB",
+        "button": "יצירת קובץ רקמה", "handler": "embroidery",
+    }
+    conv = [hoop] + gfields
+    tools[EMB_CONVERT_SLUG] = {
+        "slug": EMB_CONVERT_SLUG, "category": "textile", "title": "בדיקה והמרה של קובץ רקמה",
+        "desc": "מעלים קובץ רקמה (למשל DST שנשמר ב-Embrilliance) ומקבלים תצוגה, נתונים, והמרה לכל הפורמטים כולל G-code",
+        "fn": None, "names": [], "fields": {f["name"]: f for f in conv},
+        "file_field": {"name": "stitches", "type": "file", "label": "קובץ רקמה"},
+        "image_optional": False, "basic": conv[:1], "advanced": conv[1:],
+        "sample": f"samples/{EMB_CONVERT_SLUG}.jpg", "can_simplify": False,
+        "accept": ",".join(sorted(embroidery.READ_EXT)), "pick": "בחירת קובץ רקמה",
+        "hint": "DST, PES, EXP, JEF, VP3, HUS, XXX ועוד, עד 15MB",
+        "button": "בדיקה והמרה", "handler": "emb_convert",
     }
     return tools
 
@@ -465,6 +517,127 @@ async def _run_svg_simplify(request, tool, upload, form):
     return _page(request, "tool.html", tool=tool, values=values, result=result, error=None)
 
 
+async def _save_upload(upload, allowed, tmpdir):
+    """שומר קובץ שהועלה. מחזיר (נתיב, None) או (None, הודעת שגיאה)."""
+    if upload is None or not upload.filename:
+        return None, "צריך להעלות קובץ."
+    ext = os.path.splitext(upload.filename)[1].lower()
+    if ext not in allowed:
+        return None, "סוג הקובץ הזה לא נתמך כאן."
+    data = await upload.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        return None, "הקובץ גדול מדי (עד 15MB)."
+    path = os.path.join(tmpdir, "upload" + ext)
+    with open(path, "wb") as fh:
+        fh.write(data)
+    return path, None
+
+
+def _emb_result(request, tool, values, pat, title, started, notes):
+    """שומר את כל הפורמטים ותצוגה, ובונה את דף התוצאה."""
+    st = embroidery.pattern_stats(pat)
+    if st["stitches"] == 0:
+        return _page(request, "tool.html", tool=tool, values=values, result=None,
+                     error="לא נוצרו תפרים. נסי ציור עם צורות גדולות יותר או רוחב גדול יותר.")
+    if st["stitches"] > embroidery.MAX_STITCHES:
+        return _page(request, "tool.html", tool=tool, values=values, result=None,
+                     error=f"יצאו {st['stitches']:,} תפרים, יותר מדי לרקמה אחת. הקטיני את הרוחב או הגדילי את המרווח בין השורות.")
+    os.makedirs(engines.HISTORY_DIR, exist_ok=True)
+    stem = os.path.join(engines.HISTORY_DIR, f"embroidery_{int(time.time() * 1000)}")
+    png = embroidery.render_preview(pat, stem + ".png")
+    files, zpath = embroidery.export_all(pat, stem, gcode={
+        "z_per_stitch": float(values.get("z_per_stitch", 10)),
+        "flip_x": bool(values.get("flip_x")), "flip_y": bool(values.get("flip_y"))})
+    engines.save_to_history(current_user(request), title, png_path=png)
+    hw, hh = embroidery.HOOPS.get(values.get("hoop"), (100, 150))
+    fits = (st["width"] <= hw and st["height"] <= hh) or (st["width"] <= hh and st["height"] <= hw)
+    head = [
+        f"גודל: {st['width']} × {st['height']} מ\"מ · {st['stitches']:,} תפרים · {st['colors']} צבעי חוט · כ-{st['minutes']} דקות תפירה.",
+        (f"נכנס בחישוק {hw} × {hh} מ\"מ." + (" ל-bernette b70: בקובץ ה-ZIP הקובץ נקרא design.exp, שם קצר למקרה שהמכונה לא קוראת שמות ארוכים." if str(values.get("hoop", "")).startswith("b70") else "") if fits else
+         f"לא נכנס בחישוק {hw} × {hh} מ\"מ. הקטיני את הרוחב או בחרי חישוק גדול יותר."),
+    ]
+    if st["longest"] > 7:
+        head.append(f"התפר הארוך ביותר {st['longest']} מ\"מ. תפרים ארוכים מ-7 מ\"מ רופפים ונתפסים.")
+    labels = dict(embroidery.FORMATS)
+    downloads = [{"name": os.path.basename(files["gcode"]), "kind": "G-code (GRBL)"},
+                 {"name": os.path.basename(zpath), "kind": "כל הפורמטים (ZIP)"}]
+    downloads += [{"name": os.path.basename(p), "kind": labels[ext].split(" ")[0]} for ext, p in files.items()
+                  if ext != "gcode"]
+    result = {
+        "png": os.path.basename(png) if png else None, "downloads": downloads, "simplified": [],
+        "notes": head + notes, "seconds": round(time.time() - started, 1), "warn": not fits,
+    }
+    return _page(request, "tool.html", tool=tool, values=values, result=result, error=None)
+
+
+EMB_TIPS = [
+    "G-code (למכונה עם GRBL): לפני ההתחלה, המחט למעלה ומעל מרכז החישוק. בכל החלפת צבע המכונה עוצרת (M0) עד שלוחצים המשך. את תנועת ה-Z לכל תפר ואת ההיפוכים משנים בהגדרות המתקדמות.",
+    "ב-Embrilliance: File ← Open ולבחור את הקובץ (PES או DST הכי נפוצים). משם אפשר לשנות צבעים, להוסיף אותיות ולשמור בפורמט של המכונה.",
+    "DST לא שומר צבעים, רק החלפות חוט. אם הצבעים חשובים, לפתוח PES, EXP, JEF או VP3.",
+    "הערכים הם נקודות התחלה מקובלות. תמיד לתפור דוגמה על שארית מאותו בד, עם מייצב (סטביליזר).",
+]
+
+
+async def _run_embroidery(request, tool, upload, form):
+    values = {name: _coerce(f, form.get(name)) for name, f in tool["fields"].items()}
+
+    def fail(msg):
+        return _page(request, "tool.html", tool=tool, values=values, result=None, error=msg)
+
+    tmpdir = tempfile.mkdtemp(prefix="dc_emb_")
+    try:
+        path, err = await _save_upload(upload, {".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}, tmpdir)
+        if err:
+            return fail(err)
+        started = time.time()
+        common = dict(width_mm=float(values["width_mm"]), angle=float(values["angle"]),
+                      density=float(values["density"]), stitch_len=float(values["stitch_len"]),
+                      outline=bool(values["outline"]))
+        notes = []
+        try:
+            if path.endswith(".svg"):
+                text = open(path, encoding="utf-8-sig", errors="replace").read()
+                if "<svg" not in text:
+                    return fail("זה לא נראה כמו קובץ SVG.")
+                pat, info = embroidery.from_svg(text, **common)
+                notes.append("כל צבע בציור הוא חוט נפרד. צורה ממולאת ← מילוי, קו דק ← תפר ריצה, קו עבה ← סאטן.")
+                if info["skipped"]:
+                    notes.append(f"{info['skipped']} צורות עם transform דולגו. ב-Inkscape: לבחור הכול ואז Path ← Object to Path ושמירה מחדש.")
+            else:
+                pat, info = embroidery.from_image(path, n_colors=int(values["n_colors"]),
+                                                  skip_background=bool(values["skip_background"]), **common)
+                notes.append("התמונה צומצמה למעט צבעים, וכל צבע ממולא. לתוצאה נקייה יותר, עדיף SVG.")
+        except ValueError:
+            return fail("לא מצאתי בקובץ צורות לרקמה.")
+        except Exception as ex:
+            import traceback
+            traceback.print_exc()
+            return fail(f"משהו השתבש ביצירה. נסי קובץ אחר או הגדרות אחרות. (פרט טכני: {type(ex).__name__}: {str(ex)[:120]})")
+        return _emb_result(request, tool, values, pat, "קובץ רקמה", started, notes + EMB_TIPS)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+async def _run_emb_convert(request, tool, upload, form):
+    values = {name: _coerce(f, form.get(name)) for name, f in tool["fields"].items()}
+    tmpdir = tempfile.mkdtemp(prefix="dc_embc_")
+    try:
+        path, err = await _save_upload(upload, embroidery.READ_EXT, tmpdir)
+        if err:
+            if upload is not None and (upload.filename or "").lower().endswith(".be"):
+                err = "קובץ BE הוא הפורמט הפנימי של Embrilliance. ב-Embrilliance: File ← Save Stitch File as… ולשמור כ-PES או DST, ואז להעלות."
+            return _page(request, "tool.html", tool=tool, values=values, result=None, error=err)
+        started = time.time()
+        try:
+            pat = embroidery.read_file(path)
+        except Exception:
+            return _page(request, "tool.html", tool=tool, values=values, result=None,
+                         error="לא הצלחתי לקרוא את הקובץ. ודאי שזה קובץ רקמה תקין.")
+        return _emb_result(request, tool, values, pat, "בדיקת קובץ רקמה", started, EMB_TIPS[:3])
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 @api.post("/tool/{slug}", response_class=HTMLResponse)
 async def tool_run(request: Request, slug: str, image: UploadFile | None = File(None)):
     if (r := _need_login(request)):
@@ -477,6 +650,10 @@ async def tool_run(request: Request, slug: str, image: UploadFile | None = File(
         return await _run_svg_simplify(request, tool, image, form)
     if tool.get("handler") == "print3d":
         return await _run_print3d(request, tool, image, form)
+    if tool.get("handler") == "embroidery":
+        return await _run_embroidery(request, tool, image, form)
+    if tool.get("handler") == "emb_convert":
+        return await _run_emb_convert(request, tool, image, form)
     user = current_user(request)
     level = _level(form.get("simplify"))
     values = {"simplify": level}
@@ -566,6 +743,11 @@ def gallery(request: Request):
                     files.append({"name": os.path.basename(p[:-4] + "_simple.svg"), "kind": "SVG מפושט"})
                 if key == "svg_path" and os.path.isfile(p[:-4] + "_stl.zip"):
                     files.append({"name": os.path.basename(p[:-4] + "_stl.zip"), "kind": "ZIP"})
+                if key == "png_path":
+                    for ext in (".gcode", "_all.zip", ".pes", ".dst"):
+                        if os.path.isfile(p[:-4] + ext):
+                            files.append({"name": os.path.basename(p[:-4] + ext),
+                                          "kind": "רקמה ZIP" if ext.endswith("zip") else ("G-code" if ext == ".gcode" else ext[1:].upper())})
         if files:
             png = next((f["name"] for f in files if f["kind"] == "PNG"), None)
             items.append({"title": hebrew_label(it.get("room", "")), "date": it.get("date", ""), "png": png, "files": files})
