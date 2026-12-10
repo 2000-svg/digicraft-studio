@@ -120,3 +120,7 @@ summary{cursor:pointer;font-weight:600;color:var(--muted)}
   .room-tile{padding:16px}
   .room-icon{width:48px;height:48px}
 }
+.job{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px;padding:32px 12px}
+.job p{margin:0}
+.spinner{width:40px;height:40px;border-radius:50%;border:4px solid var(--soft);border-top-color:var(--accent);animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}

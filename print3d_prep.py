@@ -86,6 +86,43 @@ def _rings(tag, a):
     return []
 
 
+def _evenodd_slow(polys):
+    g = None
+    for p in polys:
+        g = p if g is None else g.symmetric_difference(p)
+    return g
+
+
+def _evenodd(polys):
+    """מילוי even-odd של כמה טבעות. במקום XOR חוזר (איטי מאוד לנתיב עם הרבה תת-נתיבים, כמו אותיות),
+    בונים לכל טבעת "חיצונית" את החורים שבתוכה ישירות. אם הטבעות חוצות זו את זו, חוזרים לדרך האיטית."""
+    if len(polys) < 3:
+        return _evenodd_slow(polys)
+    if any(p.geom_type != "Polygon" for p in polys):
+        return _evenodd_slow(polys)
+    order = sorted(range(len(polys)), key=lambda i: -polys[i].area)
+    polys = [polys[i] for i in order]
+    tree = STRtree(polys)
+    parent, depth = [-1] * len(polys), [0] * len(polys)
+    for i, p in enumerate(polys):
+        pt = p.representative_point()
+        cands = [int(j) for j in tree.query(pt, predicate="within") if int(j) != i]
+        # רק טבעות גדולות יותר יכולות להכיל; ההורה הישיר הוא הקטנה מביניהן
+        cands = [j for j in cands if j < i]
+        depth[i] = len(cands)
+        parent[i] = max(cands) if cands else -1
+    holes = {}
+    for i in range(len(polys)):
+        if depth[i] % 2 == 1 and parent[i] >= 0:
+            holes.setdefault(parent[i], []).append(polys[i].exterior.coords)
+    parts = [Polygon(polys[i].exterior.coords, holes.get(i, [])) for i in range(len(polys)) if depth[i] % 2 == 0]
+    g = make_valid(unary_union([make_valid(q) for q in parts]))
+    expect = sum(p.area * (1 if d % 2 == 0 else -1) for p, d in zip(polys, depth))
+    if abs(g.area - expect) > 1e-6 * max(1.0, abs(expect)):
+        return _evenodd_slow(polys)  # טבעות חוצות או מקוננות בצורה מוזרה
+    return g
+
+
 def read_shapes(svg):
     """כל הצורות בקובץ כגאומטריות shapely, ביחידות של הקובץ. מחזיר גם כמה אלמנטים דולגו."""
     classes = _css_classes(svg)
@@ -107,14 +144,14 @@ def read_shapes(svg):
         geoms = []
         rings = _rings(tag, a)
         if filled:
-            g = None
+            polys = []
             for pts, _closed in rings:
                 if len(pts) < 3:
                     continue
                 p = make_valid(Polygon(pts))
-                if p.is_empty:
-                    continue
-                g = p if g is None else g.symmetric_difference(p)
+                if not p.is_empty:
+                    polys.append(p)
+            g = _evenodd(polys)
             if g is not None and not g.is_empty:
                 geoms.append(make_valid(g))
         if stroke not in ("none", "transparent") and sw > 0:
@@ -146,14 +183,23 @@ def color_layers(shapes, gap):
                 nbrs[j].add(i)
     color = [-1] * n
     sat = [set() for _ in range(n)]
-    for _ in range(n):
-        i = max((k for k in range(n) if color[k] < 0), key=lambda k: (len(sat[k]), len(nbrs[k]), -k))
+    # תור עדיפויות (במקום חיפוש על כל הצורות בכל צעד, שהיה איטי מאוד בקבצים עם אלפי צורות).
+    # סדר הבחירה זהה: הכי הרבה צבעים שכנים, אחר כך הכי הרבה שכנים, אחר כך האינדקס הקטן.
+    import heapq
+    heap = [(0, -len(nbrs[k]), k) for k in range(n)]
+    heapq.heapify(heap)
+    while heap:
+        neg_sat, _deg, i = heapq.heappop(heap)
+        if color[i] >= 0 or -neg_sat != len(sat[i]):
+            continue  # רשומה ישנה
         c = 0
         while c in sat[i]:
             c += 1
         color[i] = c
         for j in nbrs[i]:
-            sat[j].add(c)
+            if color[j] < 0 and c not in sat[j]:
+                sat[j].add(c)
+                heapq.heappush(heap, (-len(sat[j]), -len(nbrs[j]), j))
     conflicts = sum(len(s) for s in nbrs) // 2
     return color, conflicts
 
@@ -193,8 +239,11 @@ def _extrude(poly, height):
         return trimesh.creation.extrude_triangulation(np.array(verts), np.array(faces), height)
 
 
-def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_mm=1.2, margin_mm=3.0):
-    """מחזיר מילון עם svg (טקסט), stl (הכול בקובץ אחד), stl_zip (STL לכל שכבה), ומספרים לתצוגה."""
+def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_mm=1.2, margin_mm=3.0, progress=None):
+    """progress: פונקציה אופציונלית שמקבלת משפט קצר על השלב הנוכחי (למסך ההתקדמות באתר).
+מחזיר מילון עם svg (טקסט), stl (הכול בקובץ אחד), stl_zip (STL לכל שכבה), ומספרים לתצוגה."""
+    if progress:
+        progress("קוראת את הצורות בקובץ")
     shapes, skipped = read_shapes(svg)
     if not shapes:
         raise ValueError("no shapes")
@@ -210,6 +259,8 @@ def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_
         from shapely import affinity
         return affinity.affine_transform(g, [k, 0, 0, -k, -x0 * k, y1 * k])
 
+    if progress:
+        progress(f"מעבה קווים דקים ({len(shapes)} צורות)")
     shapes = [to_mm(s) for s in shapes]
     thin_before = sum(1 for s in shapes if _thickness(s) < min_line_mm)
     fixed = []
@@ -221,6 +272,8 @@ def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_
         if not s.is_empty:
             fixed.append(s)
     shapes = fixed
+    if progress:
+        progress("מחלקת לשכבות בלי חיתוכים")
     color, conflicts = color_layers(shapes, gap_mm)
     n_layers = max(color) + 1
     W, H = width_mm, (y1 - y0) * k
@@ -244,32 +297,46 @@ def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_
 
     # STL: לוח בסיס + גוף לכל שכבה, כל שכבה גבוהה מהקודמת ב-step_mm.
     # כל הקבצים באותן קואורדינטות, כך שטעינה שלהם יחד שומרת על המיקום.
+    # כל שכבה נכתבת ל-STL ומשתחררת מיד, כדי לא להחזיק את כל הגופים בזיכרון (בשרת קטן זה מה שהפיל את הכלי).
+    # ה-STL המשותף נבנה מחיבור המשולשים של כל השכבות (STL בינארי: כותרת 80 בתים, מספר משולשים, 50 בתים לכל משולש).
+    import struct
     import trimesh
-    parts = {}
-    if base_mm > 0:
-        plate = box(-margin_mm, -margin_mm, W + margin_mm, H + margin_mm)
-        parts["base"] = _extrude(plate, base_mm)
-    for layer in range(n_layers):
-        h = step_mm * (layer + 1)
-        meshes = []
-        for s, c in zip(shapes, color):
-            if c != layer:
-                continue
-            for p in ([s] if s.geom_type == "Polygon" else [q for q in getattr(s, "geoms", []) if q.geom_type == "Polygon"]):
-                if p.area > 0.01:
-                    m = _extrude(p, h)
-                    m.apply_translation([0, 0, base_mm])
-                    meshes.append(m)
-        if meshes:
-            parts[f"layer_{layer + 1:02d}"] = trimesh.util.concatenate(meshes)
-    stl_all = trimesh.util.concatenate(list(parts.values())).export(file_type="stl")
+    parts, bodies, n_tris = [], [], 0
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, mesh in parts.items():
-            z.writestr(f"{name}.stl", mesh.export(file_type="stl"))
+        def add(name, meshes):
+            nonlocal n_tris
+            data = trimesh.util.concatenate(meshes).export(file_type="stl")
+            z.writestr(f"{name}.stl", data)
+            n_tris += struct.unpack("<I", data[80:84])[0]
+            bodies.append(data[84:])
+            parts.append(name)
+
+        if base_mm > 0:
+            plate = box(-margin_mm, -margin_mm, W + margin_mm, H + margin_mm)
+            add("base", [_extrude(plate, base_mm)])
+        for layer in range(n_layers):
+            if progress:
+                progress(f"בונה גוף תלת־ממדי לשכבה {layer + 1} מתוך {n_layers}")
+            h = step_mm * (layer + 1)
+            meshes = []
+            for s, c in zip(shapes, color):
+                if c != layer:
+                    continue
+                for p in ([s] if s.geom_type == "Polygon" else [q for q in getattr(s, "geoms", []) if q.geom_type == "Polygon"]):
+                    if p.area > 0.01:
+                        m = _extrude(p, h)
+                        m.apply_translation([0, 0, base_mm])
+                        meshes.append(m)
+            if meshes:
+                add(f"layer_{layer + 1:02d}", meshes)
+            del meshes
     stl_zip = buf.getvalue()
+    del buf
+    stl_all = b"DigiCraft STL".ljust(80, b" ") + struct.pack("<I", n_tris) + b"".join(bodies)
+    del bodies
     return {
-        "svg": svg_out, "stl": stl_all, "stl_zip": stl_zip, "parts": list(parts), "shapes": len(shapes), "layers": n_layers,
+        "svg": svg_out, "stl": stl_all, "stl_zip": stl_zip, "parts": parts, "shapes": len(shapes), "layers": n_layers,
         "conflicts": conflicts, "thickened": thin_before, "skipped": skipped,
         "width": round(W + 2 * margin_mm, 1), "height": round(H + 2 * margin_mm, 1),
         "max_height": round(base_mm + step_mm * n_layers, 1),
