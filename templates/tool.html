@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ tool.title }} · DigiCraft Studio{% endblock %}
+{% block head %}{% if job %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
 {% macro control(f) %}
   {% set v = values.get(f.name, f.value) %}
   {% if f.type == 'range' %}
@@ -54,7 +55,14 @@
     <button class="primary">{{ tool.button or 'יצירה' }}</button>
   </form>
   <section class="card result">
-    {% if result %}
+    {% if job %}
+      <div class="job">
+        <div class="spinner" aria-hidden="true"></div>
+        <p><strong>עובדת על {{ job.file or 'הקובץ' }}…</strong></p>
+        <p>{{ job.stage }}</p>
+        <p class="muted small">עברו {{ job.elapsed }} דקות. קובץ גדול יכול לקחת כמה דקות. הדף מתעדכן לבד, ואפשר גם לסגור אותו ולחזור לגלריה אחר כך.</p>
+      </div>
+    {% elif result %}
       {% if result.png %}<img src="/files/{{ result.png }}" alt="התוצאה">{% endif %}
       <div class="downloads">
         {% for d in result.downloads %}<a class="dl" href="/files/{{ d.name }}?download=1">הורדת {{ d.kind }}</a>{% endfor %}

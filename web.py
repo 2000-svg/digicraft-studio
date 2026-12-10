@@ -12,6 +12,7 @@ import re
 import secrets
 import shutil
 import tempfile
+import threading
 import time
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
@@ -430,55 +431,110 @@ def _preview_svg(svg_text, png):
         return None
 
 
+# עבודות "SVG להדפסת תלת־ממד" רצות ברקע: קובץ גדול יכול לקחת כמה דקות בשרת קטן,
+# ובלי זה הדפדפן נשאר תקוע על "יוצר…" בלי לדעת מה קורה (והשרת כולו לא עונה בינתיים).
+JOBS = {}
+_JOB_LOCK = threading.Lock()          # עבודה כבדה אחת בכל פעם, כדי לא לחרוג מהזיכרון של השרת
+JOB_LIMIT_SECONDS = int(os.environ.get("JOB_LIMIT_SECONDS", 20 * 60))
+
+
+def _clean_jobs():
+    now = time.time()
+    for jid in [j for j, v in JOBS.items() if now - v["started"] > 3 * 3600]:
+        JOBS.pop(jid, None)
+
+
+def _print3d_job(job, tool, values, text, user):
+    def progress(msg):
+        job["stage"] = msg
+        if time.time() - job["started"] > JOB_LIMIT_SECONDS:
+            raise TimeoutError("too slow")
+
+    job["stage"] = "ממתינה שהעבודה הקודמת תסתיים"
+    with _JOB_LOCK:
+        try:
+            job["started"] = time.time()
+            out = print3d_prep.prepare(text, progress=progress, **{k: float(v) for k, v in values.items()})
+            job["stage"] = "שומרת את הקבצים"
+            os.makedirs(engines.HISTORY_DIR, exist_ok=True)
+            stem = os.path.join(engines.HISTORY_DIR, f"print3d_layers_{int(time.time() * 1000)}")
+            svg_path, stl_path, zip_path = stem + ".svg", stem + ".stl", stem + "_stl.zip"
+            with open(svg_path, "w", encoding="utf-8") as fh:
+                fh.write(out["svg"])
+            with open(stl_path, "wb") as fh:
+                fh.write(out["stl"])
+            with open(zip_path, "wb") as fh:
+                fh.write(out["stl_zip"])
+            job["stage"] = "מכינה תצוגה מקדימה"
+            png = _preview_svg(out["svg"], stem + ".png")
+            engines.save_to_history(user, "SVG להדפסת תלת־ממד", svg_path=svg_path, png_path=png, stl_path=stl_path)
+            notes = [
+                f"{out['shapes']} צורות חולקו ל-{out['layers']} שכבות. בתוך כל שכבה אין חיתוכים, והרווח בין צורות הוא לפחות {values['gap_mm']} מ\"מ.",
+                f"גודל: {out['width']} × {out['height']} מ\"מ, גובה מקסימלי {out['max_height']} מ\"מ.",
+                "ב-ZIP יש STL נפרד לכל שכבה ולבסיס, באותן קואורדינטות. ב-Bambu Studio: לייבא את כולם יחד ולענות Yes לשאלה אם לטעון כאובייקט אחד עם כמה חלקים, וכך כל שכבה נשארת חלק נפרד שאפשר לערוך.",
+            ]
+            if out["thickened"]:
+                notes.append(f"{out['thickened']} צורות היו דקות מ-{values['min_line_mm']} מ\"מ ועובו.")
+            if out["skipped"]:
+                notes.append(f"{out['skipped']} צורות עם transform דולגו. ב-Inkscape: לבחור הכול ואז Path ← Object to Path ושמירה מחדש.")
+            job["result"] = {
+                "png": os.path.basename(png) if png else None,
+                "downloads": [{"name": os.path.basename(zip_path), "kind": "STL לכל שכבה (ZIP)"},
+                              {"name": os.path.basename(stl_path), "kind": "STL אחד של הכול"},
+                              {"name": os.path.basename(svg_path), "kind": "SVG בשכבות"}],
+                "simplified": [], "notes": notes,
+                "seconds": round(time.time() - job["started"], 1),
+            }
+            job["status"] = "done"
+        except ValueError:
+            job["error"] = "לא מצאתי בקובץ צורות להדפסה."
+            job["status"] = "error"
+        except TimeoutError:
+            job["error"] = (f"הקובץ כבד מדי לשרת (עבר יותר מ-{JOB_LIMIT_SECONDS // 60} דקות). "
+                            "נסי קודם 'פישוט SVG' בחדר כלי העזר, או רוחב קטן יותר, ואז שוב.")
+            job["status"] = "error"
+        except Exception as ex:
+            import traceback
+            traceback.print_exc()
+            # פרט טכני קצר, כדי שצילום מסך של השגיאה יספיק לאבחון
+            job["error"] = f"משהו השתבש בהכנה. נסי קובץ אחר או הגדרות אחרות. (פרט טכני: {type(ex).__name__}: {str(ex)[:120]})"
+            job["status"] = "error"
+        finally:
+            job.pop("text", None)
+
+
 async def _run_print3d(request, tool, upload, form):
     values = {name: _coerce(f, form.get(name)) for name, f in tool["fields"].items()}
-
-    def fail(msg):
-        return _page(request, "tool.html", tool=tool, values=values, result=None, error=msg)
-
     text, err = await _read_svg_upload(upload)
     if err:
-        return fail(err)
-    started = time.time()
-    try:
-        out = print3d_prep.prepare(text, **{k: float(v) for k, v in values.items()})
-    except ValueError:
-        return fail("לא מצאתי בקובץ צורות להדפסה.")
-    except Exception as ex:
-        import traceback
-        traceback.print_exc()
-        # פרט טכני קצר, כדי שצילום מסך של השגיאה יספיק לאבחון
-        return fail(f"משהו השתבש בהכנה. נסי קובץ אחר או הגדרות אחרות. (פרט טכני: {type(ex).__name__}: {str(ex)[:120]})")
-    os.makedirs(engines.HISTORY_DIR, exist_ok=True)
-    stem = os.path.join(engines.HISTORY_DIR, f"print3d_layers_{int(time.time() * 1000)}")
-    svg_path, stl_path, zip_path = stem + ".svg", stem + ".stl", stem + "_stl.zip"
-    with open(svg_path, "w", encoding="utf-8") as fh:
-        fh.write(out["svg"])
-    with open(stl_path, "wb") as fh:
-        fh.write(out["stl"])
-    with open(zip_path, "wb") as fh:
-        fh.write(out["stl_zip"])
-    png = _preview_svg(out["svg"], stem + ".png")
-    engines.save_to_history(current_user(request), "SVG להדפסת תלת־ממד", svg_path=svg_path, png_path=png,
-                            stl_path=stl_path)
-    notes = [
-        f"{out['shapes']} צורות חולקו ל-{out['layers']} שכבות. בתוך כל שכבה אין חיתוכים, והרווח בין צורות הוא לפחות {values['gap_mm']} מ\"מ.",
-        f"גודל: {out['width']} × {out['height']} מ\"מ, גובה מקסימלי {out['max_height']} מ\"מ.",
-        "ב-ZIP יש STL נפרד לכל שכבה ולבסיס, באותן קואורדינטות. ב-Bambu Studio: לייבא את כולם יחד ולענות Yes לשאלה אם לטעון כאובייקט אחד עם כמה חלקים, וכך כל שכבה נשארת חלק נפרד שאפשר לערוך.",
-    ]
-    if out["thickened"]:
-        notes.append(f"{out['thickened']} צורות היו דקות מ-{values['min_line_mm']} מ\"מ ועובו.")
-    if out["skipped"]:
-        notes.append(f"{out['skipped']} צורות עם transform דולגו. ב-Inkscape: לבחור הכול ואז Path ← Object to Path ושמירה מחדש.")
-    result = {
-        "png": os.path.basename(png) if png else None,
-        "downloads": [{"name": os.path.basename(zip_path), "kind": "STL לכל שכבה (ZIP)"},
-                      {"name": os.path.basename(stl_path), "kind": "STL אחד של הכול"},
-                      {"name": os.path.basename(svg_path), "kind": "SVG בשכבות"}],
-        "simplified": [], "notes": notes,
-        "seconds": round(time.time() - started, 1),
-    }
-    return _page(request, "tool.html", tool=tool, values=values, result=result, error=None)
+        return _page(request, "tool.html", tool=tool, values=values, result=None, error=err)
+    _clean_jobs()
+    jid = secrets.token_urlsafe(12)
+    user = current_user(request)
+    job = {"status": "running", "stage": "מתחילה", "started": time.time(), "slug": tool["slug"],
+           "values": values, "user": user, "file": os.path.basename(upload.filename or "")[:80]}
+    JOBS[jid] = job
+    threading.Thread(target=_print3d_job, args=(job, tool, values, text, user), daemon=True).start()
+    return RedirectResponse(f"/job/{jid}", status_code=303)
+
+
+@api.get("/job/{jid}", response_class=HTMLResponse)
+def job_status(request: Request, jid: str):
+    if (r := _need_login(request)):
+        return r
+    job = JOBS.get(jid)
+    if not job or job["user"] != current_user(request):
+        tool = CATALOG[PRINT3D_SLUG]
+        return _page(request, "tool.html", tool=tool, values={}, result=None,
+                     error="לא מצאתי את העבודה הזאת. אולי השרת הופעל מחדש באמצע. נסי להעלות שוב.")
+    tool = CATALOG[job["slug"]]
+    if job["status"] == "done":
+        return _page(request, "tool.html", tool=tool, values=job["values"], result=job["result"], error=None)
+    if job["status"] == "error":
+        return _page(request, "tool.html", tool=tool, values=job["values"], result=None, error=job["error"])
+    elapsed = int(time.time() - job["started"])
+    return _page(request, "tool.html", tool=tool, values=job["values"], result=None, error=None,
+                 job={"stage": job["stage"], "elapsed": f"{elapsed // 60}:{elapsed % 60:02d}", "file": job["file"]})
 
 
 async def _run_svg_simplify(request, tool, upload, form):

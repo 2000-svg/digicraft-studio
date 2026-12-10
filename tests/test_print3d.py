@@ -1,6 +1,7 @@
 """בדיקות: פישוט קבצים מ-Inkscape, התאמת דף, שכבות בקווי גובה, והכנה להדפסת תלת־ממד."""
 import io
 import re
+import time
 import zipfile
 
 import pytest
@@ -89,10 +90,39 @@ def test_print3d_tool_page_and_run(client):
     r = client.get("/tool/svg-to-3d")
     assert r.status_code == 200 and "רווח מינימלי" in r.text
     r = client.post("/tool/svg-to-3d", data={"width_mm": "80", "min_line_mm": "0.8", "gap_mm": "0.5"},
-                    files={"image": ("lines.svg", _crossing_lines().encode(), "image/svg+xml")})
-    assert r.status_code == 200
+                    files={"image": ("lines.svg", _crossing_lines().encode(), "image/svg+xml")},
+                    follow_redirects=False)
+    # העבודה רצה ברקע: מקבלים הפניה לדף התקדמות שמתעדכן לבד עד שהתוצאה מוכנה
+    assert r.status_code == 303 and r.headers["location"].startswith("/job/")
+    job_url = r.headers["location"]
+    for _ in range(300):
+        r = client.get(job_url)
+        assert r.status_code == 200
+        if 'http-equiv="refresh"' not in r.text:
+            break
+        assert "עובדת על lines.svg" in r.text
+        time.sleep(0.1)
     mf = re.search(r'/files/(print3d_layers_\d+_stl\.zip)\?download=1', r.text)
     assert re.search(r'/files/print3d_layers_\d+\.stl\?download=1', r.text)
     assert mf and "2 שכבות" in r.text
     assert client.get(f"/files/{mf.group(1)}").status_code == 200
     assert mf.group(1) in client.get("/gallery").text
+
+
+def test_print3d_unknown_job_shows_friendly_message(client):
+    r = client.get("/job/does-not-exist")
+    assert r.status_code == 200 and "נסי להעלות שוב" in r.text
+
+
+def test_print3d_progress_callback_reports_stages():
+    stages = []
+    print3d_prep.prepare(_crossing_lines(), width_mm=80, progress=stages.append)
+    assert stages[0].startswith("קוראת") and any("שכבה" in m for m in stages)
+
+
+def test_evenodd_fast_path_matches_xor():
+    from shapely.geometry import Polygon
+    sq = lambda a, b: Polygon([(a, a), (b, a), (b, b), (a, b)])
+    rings = [sq(0, 10), sq(1, 9), sq(2, 8), sq(20, 25)]  # ריבוע, חור, אי בתוך החור, וריבוע נפרד
+    fast, slow = print3d_prep._evenodd(rings), print3d_prep._evenodd_slow(rings)
+    assert fast.equals(slow) and abs(fast.area - (100 - 64 + 36 + 25)) < 1e-9
