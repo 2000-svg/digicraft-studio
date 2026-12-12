@@ -87,10 +87,17 @@ def _rings(tag, a):
 
 
 def _evenodd_slow(polys):
-    g = None
-    for p in polys:
-        g = p if g is None else g.symmetric_difference(p)
-    return g
+    """XOR של כל הטבעות. בזוגות, כמו עץ (1^2, 3^4, ואז התוצאות), ולא אחת-אחת לתוך צורה שהולכת וגדלה:
+    התוצאה זהה (XOR לא תלוי בסדר), אבל בנתיב עם מאות תת-נתיבים זה מהיר פי כמה."""
+    if not polys:
+        return None
+    level = list(polys)
+    while len(level) > 1:
+        nxt = [level[i].symmetric_difference(level[i + 1]) for i in range(0, len(level) - 1, 2)]
+        if len(level) % 2:
+            nxt.append(level[-1])
+        level = nxt
+    return level[0]
 
 
 def _evenodd(polys):
@@ -123,12 +130,73 @@ def _evenodd(polys):
     return g
 
 
-def read_shapes(svg):
-    """כל הצורות בקובץ כגאומטריות shapely, ביחידות של הקובץ. מחזיר גם כמה אלמנטים דולגו."""
+def _norm_color(c):
+    c = (c or "").strip().lower()
+    names = {"black": "#000000", "white": "#ffffff", "none": "none"}
+    c = names.get(c, c)
+    if re.fullmatch(r"#[0-9a-f]{3}", c):
+        c = "#" + "".join(ch * 2 for ch in c[1:])
+    return c
+
+
+def _is_white(c):
+    return c in ("#ffffff",)
+
+
+def _polys_only(g):
+    """רק החלקים השטוחים (מצולעים) של גאומטריה; קווים ונקודות שנשארים מחיתוך נזרקים."""
+    from shapely.geometry import MultiPolygon
+    if g.geom_type in ("Polygon", "MultiPolygon"):
+        return g
+    parts = []
+    for q in getattr(g, "geoms", []):
+        if q.geom_type == "Polygon":
+            parts.append(q)
+        elif q.geom_type == "MultiPolygon":
+            parts.extend(q.geoms)
+    return MultiPolygon(parts) if parts else Polygon()
+
+
+def stack_by_paint_order(shapes, colors):
+    """לציורים שבנויים משכבות צבע אחת מעל השנייה (כמו אפקט צל/עומק): כל צבע הוא גובה,
+    לפי סדר הציור (מה שצויר מאוחר יותר גבוה יותר). מה שמכוסה על ידי צורה מאוחרת יותר נחתך,
+    וצורה לבנה מוחקת את מה שמתחתיה (חור). מחזיר (צורות, אינדקס שכבה לכל צורה)."""
+    import shapely
+    grid = 0.001  # מ"מ; עיגול קטן שמונע שגיאות גאומטריה בצורות שנוגעות זו בזו
+    covered = None
+    visible = [None] * len(shapes)
+    for i in range(len(shapes) - 1, -1, -1):
+        g = _polys_only(shapely.set_precision(make_valid(shapes[i]), grid))
+        visible[i] = g if covered is None else _polys_only(shapely.difference(g, covered, grid_size=grid))
+        covered = g if covered is None else _polys_only(shapely.union(covered, g, grid_size=grid))
+    levels, order = {}, []
+    for c in colors:
+        if not _is_white(c) and c not in levels:
+            levels[c] = len(levels)
+    per_level = {}
+    for g, c in zip(visible, colors):
+        if _is_white(c) or g.is_empty:
+            continue
+        per_level.setdefault(levels[c], []).append(g)
+    out, idx = [], []
+    for lv in sorted(per_level):
+        out.append(make_valid(unary_union(per_level[lv])))
+        idx.append(lv)
+    # שכבות ריקות (צבע שכוסה לגמרי) לא תופסות גובה
+    remap = {lv: n for n, lv in enumerate(sorted(set(idx)))}
+    return out, [remap[i] for i in idx]
+
+
+def read_shapes(svg, progress=None, colors=None):
+    """כל הצורות בקובץ כגאומטריות shapely, ביחידות של הקובץ, לפי סדר הציור. מחזיר גם כמה אלמנטים דולגו.
+    colors: רשימה אופציונלית שאליה נוסף הצבע של כל צורה (מילוי, או צבע הקו לקו)."""
     classes = _css_classes(svg)
     shapes, skipped = [], 0
     body = re.sub(r"<defs\b.*?</defs>", "", svg, flags=re.S)
-    for m in _ELEM.finditer(body):
+    elems = list(_ELEM.finditer(body))
+    for n, m in enumerate(elems):
+        if progress and n % max(1, min(50, len(elems) // 20)) == 0:
+            progress(f"קוראת את הצורות בקובץ ({n} מתוך {len(elems)})")
         tag, raw = m.group(1), m.group(2)
         a = dict(_ATTR.findall(raw))
         if "transform" in a:
@@ -153,16 +221,18 @@ def read_shapes(svg):
                     polys.append(p)
             g = _evenodd(polys)
             if g is not None and not g.is_empty:
-                geoms.append(make_valid(g))
+                geoms.append((make_valid(g), fill))
         if stroke not in ("none", "transparent") and sw > 0:
             for pts, closed in rings:
                 if len(pts) >= 2:
                     line = LineString(pts + ([pts[0]] if closed else []))
-                    geoms.append(line.buffer(sw / 2, cap_style="round", join_style="round"))
-        for g in geoms:
+                    geoms.append((line.buffer(sw / 2, cap_style="round", join_style="round"), stroke))
+        for g, col in geoms:
             g = g.buffer(0)
             if not g.is_empty and g.area > 0:
                 shapes.append(g)
+                if colors is not None:
+                    colors.append(_norm_color(col))
     return shapes, skipped
 
 
@@ -239,19 +309,24 @@ def _extrude(poly, height):
         return trimesh.creation.extrude_triangulation(np.array(verts), np.array(faces), height)
 
 
-def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_mm=1.2, margin_mm=3.0, progress=None):
-    """progress: פונקציה אופציונלית שמקבלת משפט קצר על השלב הנוכחי (למסך ההתקדמות באתר).
+def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_mm=1.2, margin_mm=3.0, progress=None,
+            mode="lines"):
+    """mode: "lines" = קווים שחוצים זה את זה מחולקים לשכבות בלי חיתוכים; "stack" = שכבה לכל צבע לפי סדר הציור.
+progress: פונקציה אופציונלית שמקבלת משפט קצר על השלב הנוכחי (למסך ההתקדמות באתר).
 מחזיר מילון עם svg (טקסט), stl (הכול בקובץ אחד), stl_zip (STL לכל שכבה), ומספרים לתצוגה."""
     if progress:
         progress("קוראת את הצורות בקובץ")
-    shapes, skipped = read_shapes(svg)
+    colors = []
+    shapes, skipped = read_shapes(svg, progress, colors)
     if not shapes:
         raise ValueError("no shapes")
     allb = unary_union([s.envelope for s in shapes]).bounds
     area_all = (allb[2] - allb[0]) * (allb[3] - allb[1])
     # רקע: צורה אחת שמכסה את רוב הציור
-    shapes = [s for s in shapes if s.area < 0.6 * area_all] or shapes
-    x0, y0, x1, y1 = unary_union([s.envelope for s in shapes]).bounds
+    keep = [i for i, s in enumerate(shapes) if s.area < 0.6 * area_all] or list(range(len(shapes)))
+    shapes, colors = [shapes[i] for i in keep], [colors[i] for i in keep]
+    x0, y0, x1, y1 = unary_union([s.envelope for s, c in zip(shapes, colors) if not _is_white(c)]
+                                 or [s.envelope for s in shapes]).bounds
     k = width_mm / max(x1 - x0, 1e-9)
 
     # ליחידות מ"מ, עם ציר Y הפוך (ב-SVG הוא כלפי מטה, בהדפסה כלפי מעלה)
@@ -259,22 +334,41 @@ def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_
         from shapely import affinity
         return affinity.affine_transform(g, [k, 0, 0, -k, -x0 * k, y1 * k])
 
-    if progress:
-        progress(f"מעבה קווים דקים ({len(shapes)} צורות)")
     shapes = [to_mm(s) for s in shapes]
-    thin_before = sum(1 for s in shapes if _thickness(s) < min_line_mm)
-    fixed = []
-    for s in shapes:
-        t = _thickness(s)
-        if t < min_line_mm:
-            s = s.buffer((min_line_mm - t) / 2, join_style="round")
-        s = s.simplify(0.02, preserve_topology=True).buffer(0)
-        if not s.is_empty:
-            fixed.append(s)
-    shapes = fixed
-    if progress:
-        progress("מחלקת לשכבות בלי חיתוכים")
-    color, conflicts = color_layers(shapes, gap_mm)
+    conflicts = 0
+    if mode == "stack":
+        if progress:
+            progress("מסדרת שכבה לכל צבע לפי סדר הציור")
+        shapes, color = stack_by_paint_order(shapes, colors)
+        # ניקוי רצועות דקות מדי להדפסה שנשארות בין שכבות (פחות מחצי עובי הקו המינימלי)
+        r = min_line_mm / 4
+        cleaned, ccol = [], []
+        for s, c in zip(shapes, color):
+            s = s.buffer(-r, join_style="mitre").buffer(r, join_style="mitre").simplify(0.02, preserve_topology=True).buffer(0)
+            if not s.is_empty and s.area > 0.05:
+                cleaned.append(s)
+                ccol.append(c)
+        if not cleaned:
+            raise ValueError("no shapes")
+        remap = {lv: n for n, lv in enumerate(sorted(set(ccol)))}
+        shapes, color = cleaned, [remap[c] for c in ccol]
+        thin_before = 0
+    else:
+        if progress:
+            progress(f"מעבה קווים דקים ({len(shapes)} צורות)")
+        thin_before = sum(1 for s in shapes if _thickness(s) < min_line_mm)
+        fixed = []
+        for s in shapes:
+            t = _thickness(s)
+            if t < min_line_mm:
+                s = s.buffer((min_line_mm - t) / 2, join_style="round")
+            s = s.simplify(0.02, preserve_topology=True).buffer(0)
+            if not s.is_empty:
+                fixed.append(s)
+        shapes = fixed
+        if progress:
+            progress("מחלקת לשכבות בלי חיתוכים")
+        color, conflicts = color_layers(shapes, gap_mm)
     n_layers = max(color) + 1
     W, H = width_mm, (y1 - y0) * k
 
@@ -338,6 +432,7 @@ def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_
     return {
         "svg": svg_out, "stl": stl_all, "stl_zip": stl_zip, "parts": parts, "shapes": len(shapes), "layers": n_layers,
         "conflicts": conflicts, "thickened": thin_before, "skipped": skipped,
+        "fill_colors": len({c for c in colors if not _is_white(c)}),
         "width": round(W + 2 * margin_mm, 1), "height": round(H + 2 * margin_mm, 1),
         "max_height": round(base_mm + step_mm * n_layers, 1),
     }

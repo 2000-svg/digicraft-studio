@@ -175,7 +175,11 @@ def build_catalog():
         return {"name": name, "type": "range", "label": label, "min": lo, "max": hi, "step": step, "value": val}
 
     # ברירות מחדל ל-Bambu A1: משטח 256 מ"מ, פיה 0.4 (קו מינימלי = שני קווי הדפסה), שכבות של 0.2 מ"מ
-    p3 = [rng("width_mm", "רוחב ההדפסה (מ\"מ)", 20, 256, 1, 150),
+    p3_mode = {"name": "mode", "type": "choice", "label": "איך לחלק לשכבות", "value": "lines",
+               "choices": [{"value": "lines", "label": "קווים שחוצים זה את זה: שכבות בלי חיתוכים"},
+                           {"value": "stack", "label": "שכבות צבע מוערמות: גובה לכל צבע לפי סדר הציור"}]}
+    p3 = [p3_mode,
+          rng("width_mm", "רוחב ההדפסה (מ\"מ)", 20, 256, 1, 150),
           rng("min_line_mm", "עובי קו מינימלי (מ\"מ)", 0.4, 3, 0.1, 0.8),
           rng("gap_mm", "רווח מינימלי בין צורות (מ\"מ)", 0.2, 3, 0.1, 0.4),
           rng("step_mm", "הפרש גובה בין שכבות (מ\"מ)", 0.2, 3, 0.1, 0.6),
@@ -185,7 +189,7 @@ def build_catalog():
         "desc": "מעבה קווים דקים, שומר רווח בין צורות ומחלק לשכבות בלי חיתוכים. מוציא STL לכל שכבה",
         "fn": None, "names": [], "fields": {f["name"]: f for f in p3},
         "file_field": {"name": "svg", "type": "file", "label": "קובץ SVG"},
-        "image_optional": False, "basic": p3[:3], "advanced": p3[3:],
+        "image_optional": False, "basic": p3[:4], "advanced": p3[4:],
         "sample": f"samples/{PRINT3D_SLUG}.jpg", "can_simplify": False, "svg_only": True,
         "button": "הכנה להדפסה", "handler": "print3d",
     }
@@ -454,7 +458,9 @@ def _print3d_job(job, tool, values, text, user):
     with _JOB_LOCK:
         try:
             job["started"] = time.time()
-            out = print3d_prep.prepare(text, progress=progress, **{k: float(v) for k, v in values.items()})
+            mode = values.get("mode") if values.get("mode") in ("lines", "stack") else "lines"
+            nums = {k: float(v) for k, v in values.items() if k != "mode"}
+            out = print3d_prep.prepare(text, progress=progress, mode=mode, **nums)
             job["stage"] = "שומרת את הקבצים"
             os.makedirs(engines.HISTORY_DIR, exist_ok=True)
             stem = os.path.join(engines.HISTORY_DIR, f"print3d_layers_{int(time.time() * 1000)}")
@@ -468,13 +474,18 @@ def _print3d_job(job, tool, values, text, user):
             job["stage"] = "מכינה תצוגה מקדימה"
             png = _preview_svg(out["svg"], stem + ".png")
             engines.save_to_history(user, "SVG להדפסת תלת־ממד", svg_path=svg_path, png_path=png, stl_path=stl_path)
+            first = (f"{out['layers']} שכבות, אחת לכל צבע לפי סדר הציור: מה שצויר מאוחר יותר גבוה יותר, וצורות לבנות הן חורים."
+                     if mode == "stack" else
+                     f"{out['shapes']} צורות חולקו ל-{out['layers']} שכבות. בתוך כל שכבה אין חיתוכים, והרווח בין צורות הוא לפחות {values['gap_mm']} מ\"מ.")
             notes = [
-                f"{out['shapes']} צורות חולקו ל-{out['layers']} שכבות. בתוך כל שכבה אין חיתוכים, והרווח בין צורות הוא לפחות {values['gap_mm']} מ\"מ.",
+                first,
                 f"גודל: {out['width']} × {out['height']} מ\"מ, גובה מקסימלי {out['max_height']} מ\"מ.",
                 "ב-ZIP יש STL נפרד לכל שכבה ולבסיס, באותן קואורדינטות. ב-Bambu Studio: לייבא את כולם יחד ולענות Yes לשאלה אם לטעון כאובייקט אחד עם כמה חלקים, וכך כל שכבה נשארת חלק נפרד שאפשר לערוך.",
             ]
             if out["thickened"]:
                 notes.append(f"{out['thickened']} צורות היו דקות מ-{values['min_line_mm']} מ\"מ ועובו.")
+            if mode == "lines" and out["layers"] > 8 and out.get("fill_colors", 0) >= 4:
+                notes.append("הרבה שכבות. אם הציור בנוי משכבות צבע אחת מעל השנייה (כמו צל או עומק), נסי את האפשרות 'שכבות צבע מוערמות'.")
             if out["skipped"]:
                 notes.append(f"{out['skipped']} צורות עם transform דולגו. ב-Inkscape: לבחור הכול ואז Path ← Object to Path ושמירה מחדש.")
             job["result"] = {
