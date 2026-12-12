@@ -126,3 +126,38 @@ def test_evenodd_fast_path_matches_xor():
     rings = [sq(0, 10), sq(1, 9), sq(2, 8), sq(20, 25)]  # ריבוע, חור, אי בתוך החור, וריבוע נפרד
     fast, slow = print3d_prep._evenodd(rings), print3d_prep._evenodd_slow(rings)
     assert fast.equals(slow) and abs(fast.area - (100 - 64 + 36 + 25)) < 1e-9
+
+
+def _stacked_shadow():
+    # שלושה ריבועים בגוונים, כל אחד מעל הקודם ומוזז קצת (כמו אפקט צל), ופס לבן שחותך את כולם
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+            '<rect x="20" y="20" width="50" height="50" fill="#333"/>'
+            '<rect x="15" y="15" width="50" height="50" fill="#777"/>'
+            '<rect x="10" y="10" width="50" height="50" fill="#bbb"/>'
+            '<rect x="0" y="35" width="100" height="5" fill="#fff"/></svg>')
+
+
+def test_stack_mode_one_layer_per_colour_in_paint_order():
+    out = print3d_prep.prepare(_stacked_shadow(), width_mm=70, mode="stack")
+    assert out["layers"] == 3 and out["parts"] == ["base", "layer_01", "layer_02", "layer_03"]
+    layers = re.findall(r'<g id="Layer_\d+".*?</g>', out["svg"], re.S)
+    areas = []
+    for g in layers:
+        shapes, _ = print3d_prep.read_shapes(f'<svg>{g}</svg>')
+        areas.append(sum(s.area for s in shapes))
+    # השכבה העליונה (האחרונה שצוירה) שלמה פרט לפס הלבן; התחתונות רואות רק את מה שבולט מתחת לה
+    top_full = 50 * 50 - 50 * 5
+    scale = (70 / 60) ** 2
+    assert abs(areas[2] - top_full * scale) / (top_full * scale) < 0.03
+    assert areas[0] < areas[2] and areas[1] < areas[2]
+
+
+def test_stack_mode_from_tool_page(client):
+    r = client.post("/tool/svg-to-3d", data={"mode": "stack", "width_mm": "70"},
+                    files={"image": ("shadow.svg", _stacked_shadow().encode(), "image/svg+xml")})
+    for _ in range(300):
+        if 'http-equiv="refresh"' not in r.text:
+            break
+        time.sleep(0.1)
+        r = client.get(str(r.url))
+    assert "3 שכבות, אחת לכל צבע" in r.text
