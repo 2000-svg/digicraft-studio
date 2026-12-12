@@ -87,10 +87,17 @@ def _rings(tag, a):
 
 
 def _evenodd_slow(polys):
-    g = None
-    for p in polys:
-        g = p if g is None else g.symmetric_difference(p)
-    return g
+    """XOR של כל הטבעות. בזוגות, כמו עץ (1^2, 3^4, ואז התוצאות), ולא אחת-אחת לתוך צורה שהולכת וגדלה:
+    התוצאה זהה (XOR לא תלוי בסדר), אבל בנתיב עם מאות תת-נתיבים זה מהיר פי כמה."""
+    if not polys:
+        return None
+    level = list(polys)
+    while len(level) > 1:
+        nxt = [level[i].symmetric_difference(level[i + 1]) for i in range(0, len(level) - 1, 2)]
+        if len(level) % 2:
+            nxt.append(level[-1])
+        level = nxt
+    return level[0]
 
 
 def _evenodd(polys):
@@ -123,12 +130,15 @@ def _evenodd(polys):
     return g
 
 
-def read_shapes(svg):
+def read_shapes(svg, progress=None):
     """כל הצורות בקובץ כגאומטריות shapely, ביחידות של הקובץ. מחזיר גם כמה אלמנטים דולגו."""
     classes = _css_classes(svg)
     shapes, skipped = [], 0
     body = re.sub(r"<defs\b.*?</defs>", "", svg, flags=re.S)
-    for m in _ELEM.finditer(body):
+    elems = list(_ELEM.finditer(body))
+    for n, m in enumerate(elems):
+        if progress and n % 50 == 0:
+            progress(f"קוראת את הצורות בקובץ ({n} מתוך {len(elems)})")
         tag, raw = m.group(1), m.group(2)
         a = dict(_ATTR.findall(raw))
         if "transform" in a:
@@ -244,7 +254,7 @@ def prepare(svg, width_mm=150.0, min_line_mm=0.8, gap_mm=0.4, step_mm=0.6, base_
 מחזיר מילון עם svg (טקסט), stl (הכול בקובץ אחד), stl_zip (STL לכל שכבה), ומספרים לתצוגה."""
     if progress:
         progress("קוראת את הצורות בקובץ")
-    shapes, skipped = read_shapes(svg)
+    shapes, skipped = read_shapes(svg, progress)
     if not shapes:
         raise ValueError("no shapes")
     allb = unary_union([s.envelope for s in shapes]).bounds
