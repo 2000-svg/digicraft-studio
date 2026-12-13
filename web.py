@@ -24,6 +24,7 @@ import app as engines
 import embroidery
 import print3d_prep
 import simplify
+import typewriter
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
@@ -88,6 +89,7 @@ SIMPLIFY_SLUG = "svg-simplify"
 PRINT3D_SLUG = "svg-to-3d"
 EMB_SLUG = "embroidery"
 EMB_CONVERT_SLUG = "embroidery-convert"
+TYPEWRITER_SLUG = "typewriter"
 SIMPLIFY_LEVELS = [{"value": k, "label": v} for k, v in simplify.LEVEL_LABELS.items()]
 
 # כמה הגדרות מוצגות מיד; השאר תחת "הגדרות מתקדמות"
@@ -241,6 +243,24 @@ def build_catalog():
         "hint": "DST, PES, EXP, JEF, VP3, HUS, XXX ועוד, עד 15MB",
         "button": "בדיקה והמרה", "handler": "emb_convert",
     }
+    tw = [{"name": "palette", "type": "choice", "label": "פלטה", "value": typewriter.PALETTES[0]["key"],
+           "choices": [{"value": p["key"], "label": p["label"]} for p in typewriter.PALETTES]},
+          {"name": "direction", "type": "choice", "label": "כיוון הכתיבה", "value": "auto",
+           "choices": [{"value": "auto", "label": "אוטומטי: כל שורה לפי השפה שלה"},
+                       {"value": "rtl", "label": "הכול מימין לשמאל"}, {"value": "ltr", "label": "הכול משמאל לימין"}]},
+          rng("size", "גודל אות (מ\"מ)", 2, 30, 0.5, 6),
+          rng("width", "רוחב הדף (מ\"מ)", 40, 600, 5, 180),
+          rng("spacing", "רווח בין אותיות (מ\"מ)", 0, 3, 0.1, 0),
+          {"name": "flat", "type": "checkbox", "label": "צבע אחד לכל קבוצה (פחות צבעים: טוב לרקמה, ללייזר ולהדפסה בשכבות)", "value": False},
+          {"name": "paper", "type": "checkbox", "label": "רקע לבן בקובץ ה-SVG", "value": False}]
+    tools[TYPEWRITER_SLUG] = {
+        "slug": TYPEWRITER_SLUG, "category": "graphics", "title": "מכונת כתיבה צבעונית",
+        "desc": "כל אות שמקלידים הופכת למלבן צבעוני: תנועות, עברית, אנגלית, סימנים ומספרים, כל קבוצה בגוון משלה",
+        "fn": None, "names": [], "fields": {f["name"]: f for f in tw},
+        "file_field": None, "image_optional": True, "basic": tw[:2], "advanced": tw[2:],
+        "sample": f"samples/{TYPEWRITER_SLUG}.jpg", "can_simplify": False,
+        "button": "שמירה והורדה", "handler": "typewriter", "template": "typewriter.html",
+    }
     return tools
 
 
@@ -358,7 +378,14 @@ def tool_page(request: Request, slug: str):
     tool = CATALOG.get(slug)
     if not tool:
         return _page(request, "404.html")
-    return _page(request, "tool.html", tool=tool, values={}, result=None, error=None)
+    return _page(request, tool.get("template", "tool.html"), tool=tool, values={}, result=None, error=None,
+                 **_extra_ctx(tool))
+
+
+def _extra_ctx(tool):
+    if tool.get("handler") == "typewriter":
+        return {"tw": typewriter.client_config()}
+    return {}
 
 
 def _coerce(field, raw):
@@ -705,6 +732,41 @@ async def _run_emb_convert(request, tool, upload, form):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def _run_typewriter(request, tool, form):
+    values = {name: _coerce(f, form.get(name)) for name, f in tool["fields"].items()}
+    text = str(form.get("text") or "")[:typewriter.MAX_CHARS]
+    values["text"] = text
+    ctx = _extra_ctx(tool)
+
+    def fail(msg):
+        return _page(request, "typewriter.html", tool=tool, values=values, result=None, error=msg, **ctx)
+
+    if not text.strip():
+        return fail("צריך להקליד משהו קודם.")
+    started = time.time()
+    svg, info = typewriter.to_svg(text, palette=values["palette"], size=float(values["size"]),
+                                  width=float(values["width"]), spacing=float(values["spacing"]),
+                                  rtl={"rtl": True, "ltr": False}.get(values["direction"], "auto"), flat=bool(values["flat"]),
+                                  background="#ffffff" if values["paper"] else None)
+    os.makedirs(engines.HISTORY_DIR, exist_ok=True)
+    stem = os.path.join(engines.HISTORY_DIR, f"typewriter_{int(time.time() * 1000)}")
+    svg_path = stem + ".svg"
+    with open(svg_path, "w", encoding="utf-8") as fh:
+        fh.write(svg)
+    png = _preview_svg(svg, stem + ".png")
+    engines.save_to_history(current_user(request), "מכונת כתיבה צבעונית", svg_path=svg_path, png_path=png)
+    downloads = [{"name": os.path.basename(svg_path), "kind": "SVG"}]
+    if png:
+        downloads.append({"name": os.path.basename(png), "kind": "PNG"})
+    notes = [f"{info['blocks']:,} מלבנים ב-{info['colors']} צבעים · דף {values['width']} × {info['height']} מ\"מ.",
+             "ב-SVG כל צבע הוא שכבה נפרדת, אז LightBurn, Inkscape והכלי 'SVG להדפסת תלת־ממד' מפרידים לפי צבע."]
+    if info["colors"] > 8:
+        notes.append("הרבה צבעים. לרקמה או להדפסה בשכבות, סמני 'צבע אחד לכל קבוצה' ותקבלי עד 6 צבעים.")
+    result = {"png": os.path.basename(png) if png else None, "downloads": downloads, "simplified": [],
+              "notes": notes, "seconds": round(time.time() - started, 1)}
+    return _page(request, "typewriter.html", tool=tool, values=values, result=result, error=None, **ctx)
+
+
 @api.post("/tool/{slug}", response_class=HTMLResponse)
 async def tool_run(request: Request, slug: str, image: UploadFile | None = File(None)):
     if (r := _need_login(request)):
@@ -721,6 +783,8 @@ async def tool_run(request: Request, slug: str, image: UploadFile | None = File(
         return await _run_embroidery(request, tool, image, form)
     if tool.get("handler") == "emb_convert":
         return await _run_emb_convert(request, tool, image, form)
+    if tool.get("handler") == "typewriter":
+        return _run_typewriter(request, tool, form)
     user = current_user(request)
     level = _level(form.get("simplify"))
     values = {"simplify": level}
