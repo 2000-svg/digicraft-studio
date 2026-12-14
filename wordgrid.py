@@ -42,6 +42,7 @@ PALETTES = [
     {"key": "jungle", "label": "ג'ונגל",
      "colors": ["#0F3B2E", "#1F6E43", "#7FB800", "#F2A900", "#D7263D", "#2E8B8B", "#5C3A21", "#E86A92"]},
     {"key": "ink", "label": "דיו שחור", "colors": ["#1E1A1C"]},
+    {"key": "image", "label": "הצבעים של התמונה (כשמעלים תמונה)", "colors": ["#B0173A", "#321E2A", "#A1716E", "#D9849A"]},
 ]
 PALETTE_BY_KEY = {p["key"]: p for p in PALETTES}
 
@@ -70,6 +71,7 @@ ASCII_FILLS = [
     {"value": "letter", "label": "האות עצמה (ש מתוך ששש)"},
     {"value": "number", "label": "מספר הצבע (1-9, כמו צביעה לפי מספרים)"},
     {"value": "binary", "label": "1 ו-0"},
+    {"value": "ramp", "label": "גוונים @%#*+=-:. (לתמונות: כהה = תו מלא)"},
 ]
 ASCII_EMPTY = [
     {"value": "space", "label": "רווח"},
@@ -141,8 +143,9 @@ def visual_order(line, direction="auto"):
 class Grid:
     """רשת משבצות. cells[r][c] = 0 ריק, או מספר אות (1..) ב-letters. -1 = רקע מלא (במצב הפוך)."""
 
-    def __init__(self, cells, letters, missing):
+    def __init__(self, cells, letters, missing, colors=None):
         self.cells = cells
+        self.colors = colors          # בתמונה: הצבע האמיתי של כל קבוצה (hex), אחרת None
         self.letters = letters        # [{"ch", "word", "line", "pos"}], מקום 0 שמור
         self.missing = missing        # תווים שאין להם צורה בגופן
         self.h = len(cells)
@@ -283,12 +286,128 @@ def build_grid(text, font="pixel", size=12, letter_gap=1, line_gap=2, margin=1, 
 
 
 # ------------------------------------------------------------------
+# תמונה לרשת
+# ------------------------------------------------------------------
+MAX_IMAGE_COLS = 200
+
+
+def build_image_grid(img, cols=60, colors=4, remove_bg=True, invert=False, aspect=1.0, margin=0):
+    """תמונה (PIL) -> רשת. כל משבצת מקבלת אחד מ-colors צבעים שנלקחים מהתמונה עצמה.
+    remove_bg: הצבע שתופס את רוב השוליים נחשב רקע ונשאר ריק. שקוף תמיד ריק.
+    aspect: גובה משבצת חלקי רוחבה (לסריגה העין רחבה מגובהה, אז צריך יותר שורות)."""
+    from PIL import Image
+    img = img.convert("RGBA")
+    cols = int(min(max(cols, 4), MAX_IMAGE_COLS))
+    colors = int(min(max(colors, 2), 8))
+    rows = max(2, round(img.height / img.width * cols / aspect))
+    if cols * rows > MAX_CELLS:
+        rows = MAX_CELLS // cols
+    # מכמתים את התמונה בגודל בינוני (בלי ערבוב צבעים בשוליים), ואז כל משבצת לוקחת את הצבע הנפוץ בה
+    work = img.copy()
+    work.thumbnail((min(img.width, cols * 8), min(img.height, rows * 8)), Image.NEAREST)
+    alpha_big = work.getchannel("A")
+    flat = Image.new("RGB", work.size, (255, 255, 255))
+    flat.paste(work.convert("RGB"), mask=alpha_big)
+    q = flat.quantize(colors=colors, method=Image.Quantize.MEDIANCUT, kmeans=4, dither=Image.Dither.NONE)
+    pal = q.getpalette()[:colors * 3]
+    big, A = q.load(), alpha_big.load()
+    bw, bh = work.size
+    rgb = lambda i: pal[3 * i:3 * i + 3]
+    # הרקע: הצבע הנפוץ בשולי התמונה
+    bgset = set()
+    if remove_bg:
+        edge = Counter(big[x, y] for x in range(bw) for y in (0, bh - 1) if A[x, y] > 127)
+        edge.update(big[x, y] for y in range(bh) for x in (0, bw - 1) if A[x, y] > 127)
+        if edge:
+            bg = edge.most_common(1)[0][0]
+            d = lambda i: sum((u - v) ** 2 for u, v in zip(rgb(i), rgb(bg))) ** 0.5
+            far = max(d(i) for i in range(colors))
+            # גוון שקרוב לרקע הרבה יותר מאשר לצבע הכי שונה ממנו (צל, נייר) נחשב גם הוא רקע
+            bgset = {i for i in range(colors) if d(i) < max(30, 0.35 * far)}
+    idx, a = [], []
+    for y in range(rows):
+        y0, y1 = y * bh // rows, max((y + 1) * bh // rows, y * bh // rows + 1)
+        for x in range(cols):
+            x0, x1 = x * bw // cols, max((x + 1) * bw // cols, x * bw // cols + 1)
+            cnt = Counter()
+            for yy in range(y0, min(y1, bh)):
+                for xx in range(x0, min(x1, bw)):
+                    if A[xx, yy] > 127:
+                        cnt[big[xx, yy]] += 1
+            n = (min(y1, bh) - y0) * (min(x1, bw) - x0)
+            fg = Counter({k: v for k, v in cnt.items() if k not in bgset})
+            # בלי רקע: צבע שתופס 20% מהמשבצת מספיק, כדי שקווים דקים לא ייעלמו
+            if fg and (sum(fg.values()) * 5 >= n if bgset else sum(cnt.values()) * 2 >= n):
+                idx.append(fg.most_common(1)[0][0])
+                a.append(255)
+            else:
+                idx.append(-1)
+                a.append(0)
+    # מספרים מחדש את הצבעים שבשימוש, מהכהה לבהיר
+    used = sorted({i for i, al in zip(idx, a) if al > 127},
+                  key=lambda i: 0.299 * pal[3 * i] + 0.587 * pal[3 * i + 1] + 0.114 * pal[3 * i + 2])
+    if not used:
+        raise ValueError("לא נשאר כלום אחרי הסרת הרקע. נסי לבטל את 'הסרת רקע' או להוסיף צבעים.")
+    num = {c: n + 1 for n, c in enumerate(used)}
+    hexes = ["#%02X%02X%02X" % tuple(pal[3 * c:3 * c + 3]) for c in used]
+    cells = [[num.get(idx[y * cols + x], 0) if a[y * cols + x] > 127 else 0 for x in range(cols)] for y in range(rows)]
+    # חותכים שורות ועמודות ריקות מסביב
+    while cells and not any(cells[0]):
+        cells.pop(0)
+    while cells and not any(cells[-1]):
+        cells.pop()
+    keep = [x for x in range(cols) if any(r[x] for r in cells)]
+    if keep:
+        cells = [r[keep[0]:keep[-1] + 1] for r in cells]
+        cols = len(cells[0])
+    if margin:
+        cells = ([[0] * (cols + 2 * margin) for _ in range(margin)]
+                 + [[0] * margin + r + [0] * margin for r in cells]
+                 + [[0] * (cols + 2 * margin) for _ in range(margin)])
+    if invert:
+        cells = [[0 if v else -1 for v in row] for row in cells]
+    letters = [None] + [{"ch": f"צבע {n + 1}", "word": n + 1, "line": 0, "pos": n} for n in range(len(used))]
+    return Grid(cells, letters, [], colors=hexes)
+
+
+def open_upload(data, filename, render_svg=None):
+    """בתים של קובץ שהועלה -> תמונת PIL. SVG עובר דרך render_svg(טקסט) -> PIL."""
+    from PIL import Image
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext == ".svg":
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise ValueError("לא הצלחתי לקרוא את קובץ ה-SVG (צריך UTF-8).")
+        if "<svg" not in text or render_svg is None:
+            raise ValueError("זה לא נראה כמו קובץ SVG.")
+        img = render_svg(text)
+        if img is None:
+            raise ValueError("לא הצלחתי לצייר את ה-SVG.")
+        return img
+    if ext not in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"):
+        raise ValueError("אפשר להעלות JPG, PNG או SVG.")
+    try:
+        img = Image.open(io.BytesIO(data))
+        img.load()
+    except Exception:
+        raise ValueError("לא הצלחתי לפתוח את התמונה.")
+    if img.width * img.height > 40_000_000:
+        raise ValueError("התמונה גדולה מדי.")
+    return img
+
+
+# ------------------------------------------------------------------
 # צבעים
 # ------------------------------------------------------------------
 def color_groups(grid, color_by):
     """מחזיר מילון: מספר אות -> מספר קבוצת צבע (0..), לפי סדר הופעה."""
     keys = {}
     out = {}
+    if grid.colors is not None:       # תמונה: כל צבע בתמונה הוא קבוצה משלו
+        out = {lid: (0 if color_by == "one" else lid - 1) for lid in range(1, len(grid.letters))}
+        out[-1] = 0
+        return out
     for lid in range(1, len(grid.letters)):
         L = grid.letters[lid]
         k = {"letter": L["ch"], "position": lid, "word": L["word"], "line": L["line"], "one": 0}.get(color_by, 0)
@@ -367,7 +486,12 @@ def colors_svg(grid, palette="studio", color_by="letter", shape="square", one_co
     pal = PALETTE_BY_KEY.get(palette, PALETTES[0])["colors"]
     groups = color_groups(grid, color_by)
     used = _used_groups(grid, groups)
-    color_of = (lambda g: one_color) if color_by == "one" else (lambda g: pal[g % len(pal)])
+    if color_by == "one":
+        color_of = lambda g: one_color
+    elif grid.colors is not None and palette == "image":
+        color_of = lambda g: grid.colors[g]
+    else:
+        color_of = lambda g: pal[g % len(pal)]
     W, H = grid.w * cell, grid.h * cell
     out = ['<?xml version="1.0" encoding="UTF-8"?>',
            f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" '
@@ -411,6 +535,17 @@ def _letters_of(grid, groups, gs):
 # ------------------------------------------------------------------
 # ASCII
 # ------------------------------------------------------------------
+_RAMP = "@%#*+=-:."
+
+
+def _ramp_level(grid, groups, v):
+    """בתמונה: כמה כהה הצבע (0 = הכי כהה). בטקסט: תמיד תו מלא."""
+    if v < 0 or grid.colors is None:
+        return 0
+    n = len(grid.colors)              # הצבעים כבר ממוינים מהכהה לבהיר
+    return 0 if n < 2 else round(groups[v] / (n - 1) * (len(_RAMP) - 3))
+
+
 _FILL = {"block": "█", "hash": "#", "at": "@", "star": "*", "binary": "1"}
 _EMPTY = {"space": " ", "dot": "·", "dash": "-"}
 
@@ -427,6 +562,8 @@ def ascii_text(grid, fill="hash", empty="space", double=True, color_by="letter",
                 ch = e
             elif fill == "letter":
                 ch = grid.letters[v]["ch"] if v > 0 else "#"
+            elif fill == "ramp":
+                ch = _RAMP[_ramp_level(grid, groups, v)]
             elif fill == "number":
                 ch = str(groups[v] % 9 + 1)
             else:
@@ -505,7 +642,8 @@ def cross_plan(grid, palette="studio", color_by="letter", fabric=14, one_dmc="81
             code = one_dmc if any(d[0] == one_dmc for d in DMC) else "817"
             t = next(d for d in DMC if d[0] == code)
         else:
-            t = nearest_dmc(pal[g % len(pal)], exclude=[c[0] for c in chosen] if len(chosen) < len(DMC) - 3 else ())
+            src = grid.colors[g] if (grid.colors is not None and palette == "image") else pal[g % len(pal)]
+            t = nearest_dmc(src, exclude=[c[0] for c in chosen] if len(chosen) < len(DMC) - 3 else ())
         if t in chosen:
             threads[g] = chosen.index(t)
         else:
@@ -530,7 +668,7 @@ def cross_svg(grid, plan, col0=0, col1=None, cell=4.0, title="", page=None):
     chart_w, chart_h = cols * cell, grid.h * cell
     legend_rows = len(plan["legend"])
     leg_h = 14 + legend_rows * 6.5 + 10
-    W = max(chart_w + 2 * m, 150)
+    W = max(chart_w + 2 * m, 200)
     H = top + chart_h + 8 + leg_h + m
     if page:
         W, H = max(W, page[0]), max(H, page[1])
@@ -812,14 +950,26 @@ def preview_grid_svg(grid, colors):
 KINDS = ("colors", "ascii", "cross", "knit")
 
 
-def make(kind, text, o, render=None, full=False):
+def make(kind, text, o, render=None, full=False, image=None):
     """kind: colors/ascii/cross/knit. o: מילון הגדרות (כבר מנוקה). render(svg, png, dpi) נדרש רק ל-PDF.
     מחזיר {"preview": svg, "ascii": טקסט או None, "notes": [...], "files": [(סיומת, תוכן)]}.
     full=False: רק תצוגה (מהיר, בלי PDF)."""
-    grid = build_grid(text, font=o.get("font", "pixel"), size=int(o.get("size", 12)),
-                      letter_gap=int(o.get("letter_gap", 1)), line_gap=int(o.get("line_gap", 2)),
-                      margin=int(o.get("margin", {"colors": 1, "knit": 1}.get(kind, 0))), bold=bool(o.get("bold")), invert=bool(o.get("invert")),
-                      direction=o.get("direction", "auto"), align=o.get("align", "auto"))
+    if image is not None:
+        cols = int(o.get("img_cols", 24 if kind == "knit" else 60))
+        grid = build_image_grid(image, cols=min(cols, REPEAT) if kind == "knit" else cols,
+                                colors=2 if kind == "knit" else int(o.get("img_colors", 4)),
+                                remove_bg=bool(o.get("remove_bg", True)), invert=bool(o.get("invert")),
+                                aspect=(2.8 / 3.6) if kind == "knit" else 1.0)
+        if kind == "knit" and len(grid.colors) > 1:
+            # כרטיס = שני צבעים: רק הצבע הכהה הופך לחוט ב'
+            grid.cells = [[(v if v <= 1 else 0) for v in row] for row in grid.cells]
+            grid.colors = grid.colors[:1]
+            grid.letters = grid.letters[:2]
+    else:
+        grid = build_grid(text, font=o.get("font", "pixel"), size=int(o.get("size", 12)),
+                          letter_gap=int(o.get("letter_gap", 1)), line_gap=int(o.get("line_gap", 2)),
+                          margin=int(o.get("margin", {"colors": 1, "knit": 1}.get(kind, 0))), bold=bool(o.get("bold")),
+                          invert=bool(o.get("invert")), direction=o.get("direction", "auto"), align=o.get("align", "auto"))
     if not grid.cells:
         raise ValueError("צריך להקליד משהו שיש לו צורה בגופן (עברית, אנגלית, מספרים או סימנים).")
     notes, files, ascii_out = [], [], None
@@ -842,7 +992,10 @@ def make(kind, text, o, render=None, full=False):
         ascii_out = ascii_text(grid, **args)
         pal = PALETTE_BY_KEY["rainbow"]["colors"]
         groups = color_groups(grid, color_by)
-        preview = preview_grid_svg(grid, lambda v: "#321E2A" if o.get("fill") != "number" else pal[groups[v] % len(pal)])
+        if grid.colors is not None and o.get("fill") != "number":
+            preview = preview_grid_svg(grid, lambda v: grid.colors[groups[v]] if v > 0 else "#321E2A")
+        else:
+            preview = preview_grid_svg(grid, lambda v: "#321E2A" if o.get("fill") != "number" else pal[groups[v] % len(pal)])
         notes.insert(0, f"{grid.w} × {grid.h} משבצות · {grid.w * (2 if args['double'] else 1)} תווים בשורה.")
         notes.append("כדי שהציור לא יימתח לגובה, כל משבצת היא שני תווים. בגופן ברוחב קבוע (כמו Courier) זה נראה הכי טוב.")
         files.append(("txt", ascii_text(grid, lro=True, **args)))
@@ -850,7 +1003,7 @@ def make(kind, text, o, render=None, full=False):
         fabric = int(o.get("fabric", 14))
         plan = cross_plan(grid, palette=o.get("palette", "studio"), color_by=color_by, fabric=fabric,
                           one_dmc=o.get("one_dmc", "817"))
-        title = (text or "").strip().splitlines()[0][:40] if (text or "").strip() else ""
+        title = "" if image is not None else ((text or "").strip().splitlines()[0][:40] if (text or "").strip() else "")
         pages = cross_pages(grid, plan, title=title)
         preview = cross_svg(grid, plan, title=title, cell=max(3.0, min(8.0, 240 / max(grid.w, 1))))
         notes.insert(0, f"{plan['stitches']:,} תפרים ב-{len(plan['legend'])} צבעי חוט · על בד איידה {fabric}: "
@@ -865,7 +1018,8 @@ def make(kind, text, o, render=None, full=False):
             if pdf:
                 files.append(("pdf", pdf))
     elif kind == "knit":
-        pat = knit_pattern(grid, orientation=o.get("orientation", "along"), mirror=bool(o.get("mirror", True)))
+        pat = knit_pattern(grid, orientation="across" if image is not None else o.get("orientation", "along"),
+                           mirror=bool(o.get("mirror", True)))
         preview = knit_preview_svg(pat, yarn_a=o.get("yarn_a", "#EADAD1"), yarn_b=o.get("yarn_b", "#B0173A"))
         cards = knit_cards(pat["punch"])
         notes.insert(0, f"{REPEAT} עיניים × {len(pat['rows'])} שורות" + (f" · {len(cards)} כרטיסים לחיבור" if len(cards) > 1 else "") + ".")
