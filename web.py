@@ -24,6 +24,7 @@ import app as engines
 import embroidery
 import print3d_prep
 import simplify
+import wordgrid
 import typewriter
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -43,6 +44,7 @@ _ICON = {
     "laser": '<path d="M12 2v8"/><path d="M9 4h6l-1 4h-4L9 4Z"/><path d="M4 20h16"/><path d="M12 13v3M8.5 14.5 10 16M15.5 14.5 14 16M12 18v2"/>',
     "print": '<path d="M7 8V3h10v5"/><rect x="3" y="8" width="18" height="9" rx="2"/><path d="M7 14h10v7H7z"/><path d="M17.5 11h.01"/>',
     "graphics": '<path d="M12 3a9 9 0 1 0 0 18c1.2 0 1.7-.8 1.7-1.6 0-1.3-1-1.6-1-2.6 0-.9.7-1.5 1.6-1.5H17a4 4 0 0 0 4-4c0-4.6-4-8.3-9-8.3Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="14.5" cy="7" r="1"/>',
+    "words": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h2v2H7zM11 7h2v2h-2zM9 9h2v2H9zM7 11h2v2H7zM9 13h2v2H9zM11 15h2v2h-2zM15 7h2v10h-2z"/>',
     "helpers": '<path d="M14.5 6.5a4 4 0 0 0-5.3 5.3L3.5 17.5a1.4 1.4 0 0 0 2 2l5.7-5.7a4 4 0 0 0 5.3-5.3l-2.4 2.4-2-2 2.4-2.4Z"/>',
 }
 
@@ -58,6 +60,7 @@ CATEGORIES = [
     {"slug": "laser", "title": "לייזר וחריטה", "machine": "AtomStack", "desc": "קווים וקטוריים לחריטה ולחיתוך"},
     {"slug": "print", "title": "דפוס ואריזה", "machine": "", "desc": "גזרות אריזה וסימני הדפסה"},
     {"slug": "graphics", "title": "גרפיקה וניסויים", "machine": "", "desc": "אפקטים, קולאז' וטיפוגרפיה"},
+    {"slug": "words", "title": "סכמות מילים", "machine": "", "desc": "מילים ומספרים כמשבצות: צבעים וצורות, ASCII, רקמת צלב וכרטיס סריגה"},
     {"slug": "helpers", "title": "כלי עזר", "machine": "", "desc": "הכנת קבצים לפני שליחה למכונה או לתוכנה"},
 ]
 for _c in CATEGORIES:
@@ -89,6 +92,7 @@ SIMPLIFY_SLUG = "svg-simplify"
 PRINT3D_SLUG = "svg-to-3d"
 EMB_SLUG = "embroidery"
 EMB_CONVERT_SLUG = "embroidery-convert"
+WORD_SLUGS = {"colors": "words-colors", "ascii": "words-ascii", "cross": "words-cross", "knit": "words-knit"}
 TYPEWRITER_SLUG = "typewriter"
 SIMPLIFY_LEVELS = [{"value": k, "label": v} for k, v in simplify.LEVEL_LABELS.items()]
 
@@ -243,6 +247,7 @@ def build_catalog():
         "hint": "DST, PES, EXP, JEF, VP3, HUS, XXX ועוד, עד 15MB",
         "button": "בדיקה והמרה", "handler": "emb_convert",
     }
+    _add_word_tools(tools)
     tw = [{"name": "palette", "type": "choice", "label": "פלטה", "value": typewriter.PALETTES[0]["key"],
            "choices": [{"value": p["key"], "label": p["label"]} for p in typewriter.PALETTES]},
           {"name": "direction", "type": "choice", "label": "כיוון הכתיבה", "value": "auto",
@@ -262,6 +267,65 @@ def build_catalog():
         "button": "שמירה והורדה", "handler": "typewriter", "template": "typewriter.html",
     }
     return tools
+
+def _word_fields(kind):
+    """שדות הכלים בחדר סכמות מילים. הגופן והרווחים משותפים לכולם."""
+    ch = lambda name, label, value, opts: {"name": name, "type": "choice", "label": label, "value": value,
+                                           "choices": [{"value": str(v), "label": l} for v, l in opts]}
+    rng = lambda name, label, lo, hi, step, v: {"name": name, "type": "range", "label": label,
+                                                "min": lo, "max": hi, "step": step, "value": v}
+    chk = lambda name, label, v=False: {"name": name, "type": "checkbox", "label": label, "value": v}
+    font = ch("font", "גופן", "pixel", [(f["key"], f["label"]) for f in wordgrid.FONTS])
+    size = rng("size", "גובה האות במשבצות (לא בגופן הפיקסלים, שהוא תמיד 7)", 8, 40, 1, 14)
+    gaps = [rng("letter_gap", "רווח בין אותיות (משבצות)", 0, 4, 1, 1),
+            rng("line_gap", "רווח בין שורות (משבצות)", 0, 8, 1, 2), chk("bold", "אותיות עבות")]
+    direction = ch("direction", "כיוון", "auto", [("auto", "אוטומטי: כל שורה לפי השפה שלה"),
+                                                ("rtl", "הכול מימין לשמאל"), ("ltr", "הכול משמאל לימין")])
+    palette = ch("palette", "פלטה", "studio", [(p["key"], p["label"]) for p in wordgrid.PALETTES])
+    color_by = ch("color_by", "איך לצבוע", "letter", [(c["value"], c["label"]) for c in wordgrid.COLOR_BY])
+    invert = chk("invert", "הפוך: רקע מלא והמילים ריקות")
+    if kind == "colors":
+        basic = [palette, color_by, ch("shape", "צורה לכל משבצת", "square", [(c["value"], c["label"]) for c in wordgrid.SHAPES])]
+        adv = [font, size, {"name": "one_color", "type": "color", "label": "הצבע (כשבוחרים צבע אחד)", "value": "#B0173A"},
+               *gaps, invert, chk("background", "רקע לבן בקובץ"), direction]
+    elif kind == "ascii":
+        basic = [ch("fill", "התו למשבצת מלאה", "hash", [(c["value"], c["label"]) for c in wordgrid.ASCII_FILLS]),
+                 ch("empty", "התו למשבצת ריקה", "space", [(c["value"], c["label"]) for c in wordgrid.ASCII_EMPTY]), font]
+        adv = [size, chk("double", "שני תווים לכל משבצת (שלא ייראה מתוח)", True), color_by, *gaps, invert, direction]
+    elif kind == "cross":
+        basic = [palette, color_by, ch("fabric", "בד איידה (משבצות לאינץ')", "14", [(c, f"{c}") for c in wordgrid.FABRIC_COUNTS])]
+        adv = [font, size, ch("one_dmc", "החוט (כשבוחרים צבע אחד)", "817", [(c, f"DMC {c} · {n}") for c, n, _h in wordgrid.DMC]),
+               *gaps, direction]
+    else:
+        basic = [ch("orientation", "כיוון המילה על הבד", "along",
+                    [("along", "לאורך הבד (מסובבת, כל אורך שרוצים)"), ("across", "לרוחב (עד 24 עיניים, בערך 4 אותיות)")]),
+                 font, chk("mirror", "היפוך מראה בכרטיס (ברירת המחדל של כלי הסריגה, עוד לא נבדק)", True)]
+        adv = [size, *gaps, invert, direction,
+               {"name": "yarn_a", "type": "color", "label": "חוט א' (רקע) בתצוגה", "value": "#EADAD1"},
+               {"name": "yarn_b", "type": "color", "label": "חוט ב' (המילה) בתצוגה", "value": "#B0173A"}]
+    return basic, adv
+
+
+_WORD_TOOLS = {
+    "colors": ("צבעים וצורות", "כל אות הופכת למשבצות של 0.5 מ\"מ, בצבע ובצורה שבוחרים. SVG שכבה לכל צבע"),
+    "ascii": ("ASCII", "המילה כטקסט מתווים כמו # או @, להעתקה ולהדבקה בכל מקום"),
+    "cross": ("רקמת צלב", "סכמה עם סמלים, מקרא חוטי DMC, מספר תפרים וגודל על הבד, להדפסה כ-PDF"),
+    "knit": ("כרטיס סריגה", "המילה ככרטיס ניקוב של 24 עמודות ל-KH-840, כקובץ לייזר ורשת טקסט"),
+}
+
+
+def _add_word_tools(tools):
+    for kind, slug in WORD_SLUGS.items():
+        basic, adv = _word_fields(kind)
+        title, desc = _WORD_TOOLS[kind]
+        tools[slug] = {
+            "slug": slug, "category": "words", "title": title, "desc": desc, "kind": kind,
+            "fn": None, "names": [], "fields": {f["name"]: f for f in basic + adv},
+            "file_field": None, "image_optional": True, "basic": basic, "advanced": adv,
+            "sample": f"samples/{slug}.jpg", "can_simplify": False,
+            "button": "שמירה והורדה", "handler": "wordgrid", "template": "wordgrid.html",
+        }
+
 
 
 CATALOG = build_catalog()
@@ -308,6 +372,9 @@ templates.env.globals.update(categories=CATEGORIES, simplify_levels=SIMPLIFY_LEV
 
 def _page(request, name, **ctx):
     ctx.setdefault("user", current_user(request))
+    if name == "wordgrid.html":
+        ctx.setdefault("word_tools", _tools_in("words"))
+        ctx.setdefault("max_chars", wordgrid.MAX_CHARS)
     return templates.TemplateResponse(request, name, ctx)
 
 
@@ -732,6 +799,84 @@ async def _run_emb_convert(request, tool, upload, form):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def _word_values(tool, form):
+    values = {name: _coerce(f, form.get(name)) for name, f in tool["fields"].items()}
+    values["text"] = str(form.get("text") or "")[:wordgrid.MAX_CHARS]
+    return values
+
+
+def _pdf_render(svg, png, dpi):
+    """דף A4 לרוחב (297 מ"מ) ב-dpi הנתון."""
+    return _render_png(svg, png, round(297 / 25.4 * dpi))
+
+
+def _render_png(svg, png, max_dim=1400):
+    svg = re.sub(r'(<svg\b[^>]*?)\s(?:width|height)="[^"]*mm"', r"\1", svg, count=1)
+    svg = re.sub(r'(<svg\b[^>]*?)\s(?:width|height)="[^"]*mm"', r"\1", svg, count=1)
+    try:
+        engines.render_svg_to_png(svg, png, target_max_dim=max_dim, background="#ffffff")
+        return png if os.path.isfile(png) else None
+    except Exception as ex:
+        print(f"[DigiCraft] word grid render failed: {ex!r}")
+        return None
+
+
+@api.post("/tool/{slug}/preview")
+async def word_preview(request: Request, slug: str):
+    """תצוגה חיה בזמן ההקלדה: מחזיר SVG (וטקסט ל-ASCII) בלי לשמור כלום."""
+    from fastapi.responses import JSONResponse
+    if current_user(request) is None:
+        return JSONResponse({"error": "צריך להתחבר מחדש."}, status_code=401)
+    tool = CATALOG.get(slug)
+    if not tool or tool.get("handler") != "wordgrid":
+        return JSONResponse({"error": "כלי לא מוכר"}, status_code=404)
+    values = _word_values(tool, await request.form())
+    if not values["text"].strip():
+        return JSONResponse({"svg": "", "ascii": "", "notes": []})
+    try:
+        out = wordgrid.make(tool["kind"], values["text"], values)
+    except ValueError as ex:
+        return JSONResponse({"error": str(ex)})
+    return JSONResponse({"svg": out["preview"], "ascii": out["ascii"], "notes": out["notes"]})
+
+
+def _run_wordgrid(request, tool, form):
+    values = _word_values(tool, form)
+
+    def fail(msg):
+        return _page(request, "wordgrid.html", tool=tool, values=values, result=None, error=msg)
+
+    if not values["text"].strip():
+        return fail("צריך להקליד משהו קודם.")
+    started = time.time()
+    try:
+        out = wordgrid.make(tool["kind"], values["text"], values, render=_pdf_render, full=True)
+    except ValueError as ex:
+        return fail(str(ex))
+    os.makedirs(engines.HISTORY_DIR, exist_ok=True)
+    stem = os.path.join(engines.HISTORY_DIR, f"{tool['slug']}_{int(time.time() * 1000)}")
+    downloads, svg_path = [], None
+    kinds = {"svg": "SVG", "txt": "טקסט (TXT)", "pdf": "PDF להדפסה"}
+    if tool["kind"] == "knit":
+        kinds = {"svg": "SVG ללייזר (הכרטיס)", "txt": "רשת טקסט"}
+    for ext, data in out["files"]:
+        path = f"{stem}.{ext}"
+        if isinstance(data, bytes):
+            with open(path, "wb") as fh:
+                fh.write(data)
+        else:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(data)
+        if ext == "svg" and svg_path is None:
+            svg_path = path
+        downloads.append({"name": os.path.basename(path), "kind": kinds.get(ext, ext.upper())})
+    png = _render_png(out["preview"], stem + ".png")
+    if png:
+        downloads.append({"name": os.path.basename(png), "kind": "PNG"})
+    engines.save_to_history(current_user(request), "סכמות מילים · " + tool["title"], svg_path=svg_path, png_path=png)
+    result = {"png": os.path.basename(png) if png else None, "downloads": downloads, "simplified": [],
+              "notes": out["notes"], "ascii": out["ascii"], "seconds": round(time.time() - started, 1)}
+    return _page(request, "wordgrid.html", tool=tool, values=values, result=result, error=None)
 def _run_typewriter(request, tool, form):
     values = {name: _coerce(f, form.get(name)) for name, f in tool["fields"].items()}
     text = str(form.get("text") or "")[:typewriter.MAX_CHARS]
@@ -783,6 +928,8 @@ async def tool_run(request: Request, slug: str, image: UploadFile | None = File(
         return await _run_embroidery(request, tool, image, form)
     if tool.get("handler") == "emb_convert":
         return await _run_emb_convert(request, tool, image, form)
+    if tool.get("handler") == "wordgrid":
+        return _run_wordgrid(request, tool, form)
     if tool.get("handler") == "typewriter":
         return _run_typewriter(request, tool, form)
     user = current_user(request)
