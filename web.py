@@ -16,13 +16,15 @@ import threading
 import time
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 import app as engines
 import embroidery
+import palette
 import print3d_prep
+import relief_brush
 import simplify
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -42,6 +44,7 @@ _ICON = {
     "laser": '<path d="M12 2v8"/><path d="M9 4h6l-1 4h-4L9 4Z"/><path d="M4 20h16"/><path d="M12 13v3M8.5 14.5 10 16M15.5 14.5 14 16M12 18v2"/>',
     "print": '<path d="M7 8V3h10v5"/><rect x="3" y="8" width="18" height="9" rx="2"/><path d="M7 14h10v7H7z"/><path d="M17.5 11h.01"/>',
     "graphics": '<path d="M12 3a9 9 0 1 0 0 18c1.2 0 1.7-.8 1.7-1.6 0-1.3-1-1.6-1-2.6 0-.9.7-1.5 1.6-1.5H17a4 4 0 0 0 4-4c0-4.6-4-8.3-9-8.3Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="14.5" cy="7" r="1"/>',
+    "draw": '<path d="M18.4 2.6a2 2 0 0 1 2.9 2.9L12 14.8 9.2 12Z"/><path d="M9 12.2c-2.3-.4-4.2 1.4-4.4 3.6-.2 1.8-.9 3.2-2.6 4.2 3.6.9 7.4.1 8.6-2.6.6-1.4.3-3.3-1.6-5.2Z"/>',
     "helpers": '<path d="M14.5 6.5a4 4 0 0 0-5.3 5.3L3.5 17.5a1.4 1.4 0 0 0 2 2l5.7-5.7a4 4 0 0 0 5.3-5.3l-2.4 2.4-2-2 2.4-2.4Z"/>',
 }
 
@@ -57,6 +60,7 @@ CATEGORIES = [
     {"slug": "laser", "title": "לייזר וחריטה", "machine": "AtomStack", "desc": "קווים וקטוריים לחריטה ולחיתוך"},
     {"slug": "print", "title": "דפוס ואריזה", "machine": "", "desc": "גזרות אריזה וסימני הדפסה"},
     {"slug": "graphics", "title": "גרפיקה וניסויים", "machine": "", "desc": "אפקטים, קולאז' וטיפוגרפיה"},
+    {"slug": "draw", "title": "סדנת ציור", "machine": "", "desc": "מציירים ביד על המסך ומקבלים קובץ למכונה"},
     {"slug": "helpers", "title": "כלי עזר", "machine": "", "desc": "הכנת קבצים לפני שליחה למכונה או לתוכנה"},
 ]
 for _c in CATEGORIES:
@@ -88,6 +92,8 @@ SIMPLIFY_SLUG = "svg-simplify"
 PRINT3D_SLUG = "svg-to-3d"
 EMB_SLUG = "embroidery"
 EMB_CONVERT_SLUG = "embroidery-convert"
+PALETTE_SLUG = "palette"
+RELIEF_BRUSH_SLUG = "relief-brush"
 SIMPLIFY_LEVELS = [{"value": k, "label": v} for k, v in simplify.LEVEL_LABELS.items()]
 
 # כמה הגדרות מוצגות מיד; השאר תחת "הגדרות מתקדמות"
@@ -241,6 +247,38 @@ def build_catalog():
         "hint": "DST, PES, EXP, JEF, VP3, HUS, XXX ועוד, עד 15MB",
         "button": "בדיקה והמרה", "handler": "emb_convert",
     }
+
+    # מכחול תבליט: ציור בדפדפן, ומשם תמונה וקובץ STL
+    rb = [rng("width_mm", "רוחב ההדפסה (מ\"מ)", 20, 256, 1, 100),
+          rng("relief_mm", "גובה התבליט מעל הבסיס (מ\"מ)", 0.4, 20, 0.2, 4),
+          rng("base_mm", "עובי בסיס (מ\"מ)", 0.4, 5, 0.2, 1.2),
+          choice("body", "צורת הגוף", [("shape", "נחתך לפי הציור"), ("plate", "לוח מלבני בגודל הקנבס")], "shape"),
+          choice("detail", "רמת פירוט", [("normal", "רגילה (קובץ קטן)"), ("high", "גבוהה (קובץ גדול יותר)")], "normal")]
+    tools[RELIEF_BRUSH_SLUG] = {
+        "slug": RELIEF_BRUSH_SLUG, "category": "draw", "title": "מכחול תבליט",
+        "desc": "מציירים קווים שמנים של פלסטלינה, פלסטיק או מתכת עם אור וצל. יוצא PNG וקובץ STL ל-Bambu",
+        "fn": None, "names": [], "fields": {f["name"]: f for f in rb},
+        "file_field": None, "image_optional": True, "basic": rb[:3], "advanced": rb[3:],
+        "sample": f"samples/{RELIEF_BRUSH_SLUG}.jpg", "can_simplify": False,
+        "handler": "relief_brush", "template": "relief_brush.html",
+    }
+
+    # פלטת צבעים: מתמונה או מקודים, עם חוטי DMC ופילמנט Bambu הקרובים
+    pal = [{"name": "codes", "type": "text", "value": "",
+            "label": "או קודי צבע / קישור Coolors (לא חובה, למשל ‎#B0173A #A1716E)"},
+           rng("n_colors", "כמה צבעים להוציא מהתמונה", 2, 12, 1, 6),
+           choice("filament", "סוג הפילמנט להתאמה", [(t, t) for t in palette.FILAMENT_TYPES] + [("all", "כל הסוגים")],
+                  "PLA Basic")]
+    tools[PALETTE_SLUG] = {
+        "slug": PALETTE_SLUG, "category": "helpers", "title": "פלטת צבעים",
+        "desc": "מוציאה פלטה מתמונה או מקודי צבע. קובצי ASE, GPL ו-Procreate, וחוט DMC ופילמנט Bambu קרובים לכל צבע",
+        "fn": None, "names": [], "fields": {f["name"]: f for f in pal},
+        "file_field": {"name": "image", "type": "file", "label": "תמונה"},
+        "image_optional": True, "basic": pal, "advanced": [],
+        "sample": f"samples/{PALETTE_SLUG}.jpg", "can_simplify": False,
+        "accept": "image/*", "pick": "בחירת תמונה", "hint": "PNG או JPG, עד 15MB · או להקליד קודים למטה",
+        "button": "יצירת פלטה", "handler": "palette",
+    }
     return tools
 
 
@@ -358,7 +396,7 @@ def tool_page(request: Request, slug: str):
     tool = CATALOG.get(slug)
     if not tool:
         return _page(request, "404.html")
-    return _page(request, "tool.html", tool=tool, values={}, result=None, error=None)
+    return _page(request, tool.get("template", "tool.html"), tool=tool, values={}, result=None, error=None)
 
 
 def _coerce(field, raw):
@@ -705,6 +743,97 @@ async def _run_emb_convert(request, tool, upload, form):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+async def _run_palette(request, tool, upload, form):
+    values = {name: _coerce(f, form.get(name)) for name, f in tool["fields"].items()}
+
+    def fail(msg):
+        return _page(request, "tool.html", tool=tool, values=values, result=None, error=msg)
+
+    started = time.time()
+    codes = palette.parse_codes(values["codes"])
+    if upload is not None and upload.filename:
+        tmpdir = tempfile.mkdtemp(prefix="dc_pal_")
+        try:
+            path, err = await _save_upload(upload, {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}, tmpdir)
+            if err:
+                return fail(err)
+            try:
+                colors = palette.from_image(path, int(values["n_colors"]))
+            except Exception:
+                return fail("לא הצלחתי לקרוא את התמונה. נסי PNG או JPG אחר.")
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        source = "תמונה"
+        # קודים שהוקלדו בנוסף לתמונה מצטרפים בסוף
+        colors += [(h, None) for h in codes if h not in [c[0] for c in colors]]
+    elif codes:
+        colors, source = [(h, None) for h in codes], "קודים"
+    else:
+        return fail("צריך להעלות תמונה או להקליד לפחות קוד צבע אחד (למשל #B0173A).")
+
+    rows = palette.match(colors[:palette.MAX_COLORS], values["filament"])
+    os.makedirs(engines.HISTORY_DIR, exist_ok=True)
+    stem = os.path.join(engines.HISTORY_DIR, f"palette_{int(time.time() * 1000)}")
+    files = palette.export(rows, stem, title="DigiCraft palette")
+    engines.save_to_history(current_user(request), "פלטת צבעים", png_path=files["png"])
+    kinds = [("ase", "ASE (Illustrator, Photoshop, Affinity)"), ("gpl", "GPL (Inkscape, GIMP, Krita)"),
+             ("swatches", "Procreate"), ("png", "דף דוגמיות PNG"), ("json", "JSON")]
+    downloads = [{"name": os.path.basename(files[k]), "kind": label} for k, label in kinds]
+    notes = []
+    for i, r in enumerate(rows, 1):
+        d, b = r["dmc"], r["bambu"]
+        share = f" ({r['share']:g}% מהתמונה)" if r["share"] is not None else ""
+        # \u2066…\u2069: קטע באנגלית בתוך שורה בעברית, כדי שהסימנים לא יקפצו לצד הלא נכון
+        notes.append(f"{i}. \u2066{r['hex']}\u2069{share} · חוט DMC \u2066{d['code']} {d['name']}\u2069 ({d['how']}) · "
+                     f"פילמנט \u2066{b['type']} {b['name']}\u2069 ({b['how']})")
+    if source == "תמונה" and len(rows) < int(values["n_colors"]):
+        notes.append("יצאו פחות צבעים ממה שביקשת, כי כמה גוונים היו כמעט זהים ואוחדו.")
+    notes += ["\"כמעט זהה\" ו\"קרוב\" אומרים שבעין כמעט לא רואים הבדל. \"רחוק\" אומר שאין חוט או פילמנט באמת דומה, וכדאי לבחור ידנית.",
+              "הצבעים על המסך הם קירוב. לפני עבודה חשובה, להשוות לכרטיס חוטים או לגליל אמיתי."]
+    result = {"png": os.path.basename(files["png"]), "downloads": downloads, "simplified": [],
+              "notes": notes, "seconds": round(time.time() - started, 1)}
+    return _page(request, "tool.html", tool=tool, values=values, result=result, error=None)
+
+
+@api.post("/tool/relief-brush/export")
+async def relief_brush_export(request: Request, heights: UploadFile = File(...), png: UploadFile = File(...)):
+    """מקבל מהדפדפן מפת גבהים ותמונה, ומחזיר קישורים ל-STL ול-PNG (ושומר בגלריה)."""
+    if current_user(request) is None:
+        return JSONResponse({"error": "צריך להתחבר מחדש."}, status_code=401)
+    tool = CATALOG[RELIEF_BRUSH_SLUG]
+    form = await request.form()
+    values = {name: _coerce(f, form.get(name)) for name, f in tool["fields"].items()}
+    try:
+        w, h = int(form.get("w", 0)), int(form.get("h", 0))
+    except ValueError:
+        w = h = 0
+    raw = await heights.read(relief_brush.MAX_SIDE ** 2 * 2 + 1)
+    pic = await png.read(MAX_UPLOAD_BYTES + 1)
+    if len(pic) > MAX_UPLOAD_BYTES or not pic.startswith(b"\x89PNG"):
+        return JSONResponse({"error": "התמונה לא הגיעה כמו שצריך. נסי שוב."}, status_code=400)
+    started = time.time()
+    try:
+        hmap = relief_brush.decode(raw, w, h)
+        tris, st = relief_brush.build_mesh(hmap, width_mm=float(values["width_mm"]),
+                                           relief_mm=float(values["relief_mm"]), base_mm=float(values["base_mm"]),
+                                           shape_only=values["body"] == "shape", detail=values["detail"])
+    except ValueError:
+        return JSONResponse({"error": "הקנבס ריק. קודם מציירים משהו."}, status_code=400)
+    os.makedirs(engines.HISTORY_DIR, exist_ok=True)
+    stem = os.path.join(engines.HISTORY_DIR, f"relief_brush_{int(time.time() * 1000)}")
+    with open(stem + ".stl", "wb") as fh:
+        fh.write(relief_brush.to_stl(tris))
+    with open(stem + ".png", "wb") as fh:
+        fh.write(pic)
+    engines.save_to_history(current_user(request), "מכחול תבליט", png_path=stem + ".png", stl_path=stem + ".stl")
+    mb = os.path.getsize(stem + ".stl") / 1e6
+    notes = [f"גודל: {st['width']} × {st['height']} מ\"מ, הנקודה הגבוהה {st['top']} מ\"מ · {st['triangles']:,} משולשים ({mb:.1f}MB).",
+             "ב-Bambu Studio: לגרור את ה-STL, להשאיר אותו שוכב על הבסיס השטוח. אין צורך בתמיכות.",
+             "פרטים דקים מ-0.8 מ\"מ לא ייצאו טוב בפיה 0.4. אם קו נעלם, הגדילי את הרוחב או את עובי המכחול."]
+    return JSONResponse({"stl": os.path.basename(stem + ".stl"), "png": os.path.basename(stem + ".png"),
+                         "notes": notes, "seconds": round(time.time() - started, 1)})
+
+
 @api.post("/tool/{slug}", response_class=HTMLResponse)
 async def tool_run(request: Request, slug: str, image: UploadFile | None = File(None)):
     if (r := _need_login(request)):
@@ -721,6 +850,10 @@ async def tool_run(request: Request, slug: str, image: UploadFile | None = File(
         return await _run_embroidery(request, tool, image, form)
     if tool.get("handler") == "emb_convert":
         return await _run_emb_convert(request, tool, image, form)
+    if tool.get("handler") == "palette":
+        return await _run_palette(request, tool, image, form)
+    if tool.get("handler") == "relief_brush":
+        return RedirectResponse(f"/tool/{slug}", status_code=303)
     user = current_user(request)
     level = _level(form.get("simplify"))
     values = {"simplify": level}
