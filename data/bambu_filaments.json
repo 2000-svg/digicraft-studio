@@ -1,0 +1,779 @@
+{
+"source": "Bambu Lab official filament colour codes (github.com/bambulab/BambuStudio, resources/profiles/BBL/filament/filaments_color_codes.json). Screen colours are approximate.",
+"colors": [
+[
+"PLA Basic",
+"Orange",
+"#FF6A13",
+"10300"
+],
+[
+"PLA Basic",
+"Pumpkin Orange",
+"#FF9016",
+"10301"
+],
+[
+"PLA Basic",
+"Blue Gray",
+"#5B6579",
+"10602"
+],
+[
+"PLA Basic",
+"Cobalt Blue",
+"#0056B8",
+"10604"
+],
+[
+"PLA Basic",
+"Turquoise",
+"#00B1B7",
+"10605"
+],
+[
+"PLA Basic",
+"Cyan",
+"#0086D6",
+"10603"
+],
+[
+"PLA Basic",
+"Blue",
+"#0A2989",
+"10601"
+],
+[
+"PLA Basic",
+"Gray",
+"#8E9089",
+"10103"
+],
+[
+"PLA Basic",
+"Silver",
+"#A6A9AA",
+"10102"
+],
+[
+"PLA Basic",
+"Light Gray",
+"#D1D3D5",
+"10104"
+],
+[
+"PLA Basic",
+"Dark Gray",
+"#545454",
+"10105"
+],
+[
+"PLA Basic",
+"Mistletoe Green",
+"#3F8E43",
+"10502"
+],
+[
+"PLA Basic",
+"Bright Green",
+"#BECF00",
+"10503"
+],
+[
+"PLA Basic",
+"Bambu Green",
+"#00AE42",
+"10501"
+],
+[
+"PLA Basic",
+"Black",
+"#000000",
+"10101"
+],
+[
+"PLA Basic",
+"Brown",
+"#9D432C",
+"10800"
+],
+[
+"PLA Basic",
+"Cocoa Brown",
+"#6F5034",
+"10802"
+],
+[
+"PLA Basic",
+"Beige",
+"#F7E6DE",
+"10201"
+],
+[
+"PLA Basic",
+"Pink",
+"#F55A74",
+"10203"
+],
+[
+"PLA Basic",
+"Indigo Purple",
+"#482960",
+"10701"
+],
+[
+"PLA Basic",
+"Purple",
+"#5E43B7",
+"10700"
+],
+[
+"PLA Basic",
+"Magenta",
+"#EC008C",
+"10202"
+],
+[
+"PLA Basic",
+"Red",
+"#C12E1F",
+"10200"
+],
+[
+"PLA Basic",
+"Maroon Red",
+"#9D2235",
+"10205"
+],
+[
+"PLA Basic",
+"Hot Pink",
+"#F5547C",
+"10204"
+],
+[
+"PLA Basic",
+"Jade White",
+"#FFFFFF",
+"10100"
+],
+[
+"PLA Basic",
+"Yellow",
+"#F4EE2A",
+"10400"
+],
+[
+"PLA Basic",
+"Sunflower Yellow",
+"#FEC600",
+"10402"
+],
+[
+"PLA Basic",
+"Bronze",
+"#847D48",
+"10801"
+],
+[
+"PLA Basic",
+"Gold",
+"#E4BD68",
+"10401"
+],
+[
+"PLA Matte",
+"Mandarin Orange",
+"#F99963",
+"11300"
+],
+[
+"PLA Matte",
+"Sky Blue",
+"#56B7E6",
+"11603"
+],
+[
+"PLA Matte",
+"Marine Blue",
+"#0078BF",
+"11600"
+],
+[
+"PLA Matte",
+"Ice Blue",
+"#A3D8E1",
+"11601"
+],
+[
+"PLA Matte",
+"Dark Blue",
+"#042F56",
+"11602"
+],
+[
+"PLA Matte",
+"Nardo Gray",
+"#757575",
+"11104"
+],
+[
+"PLA Matte",
+"Ash Gray",
+"#9B9EA0",
+"11102"
+],
+[
+"PLA Matte",
+"Apple Green",
+"#C2E189",
+"11502"
+],
+[
+"PLA Matte",
+"Grass Green",
+"#61C680",
+"11500"
+],
+[
+"PLA Matte",
+"Dark Green",
+"#68724D",
+"11501"
+],
+[
+"PLA Matte",
+"Charcoal",
+"#000000",
+"11101"
+],
+[
+"PLA Matte",
+"Dark Chocolate",
+"#4D3324",
+"11802"
+],
+[
+"PLA Matte",
+"Latte Brown",
+"#D3B7A7",
+"11800"
+],
+[
+"PLA Matte",
+"Dark Brown",
+"#7D6556",
+"11801"
+],
+[
+"PLA Matte",
+"Caramel",
+"#AE835B",
+"11803"
+],
+[
+"PLA Matte",
+"Sakura Pink",
+"#E8AFCF",
+"11201"
+],
+[
+"PLA Matte",
+"Lilac Purple",
+"#AE96D4",
+"11700"
+],
+[
+"PLA Matte",
+"Scarlet Red",
+"#DE4343",
+"11200"
+],
+[
+"PLA Matte",
+"Terracotta",
+"#B15533",
+"11203"
+],
+[
+"PLA Matte",
+"Plum",
+"#950051",
+"11204"
+],
+[
+"PLA Matte",
+"Dark Red",
+"#BB3D43",
+"11202"
+],
+[
+"PLA Matte",
+"Ivory White",
+"#FFFFFF",
+"11100"
+],
+[
+"PLA Matte",
+"Bone White",
+"#CBC6B8",
+"11103"
+],
+[
+"PLA Matte",
+"Lemon Yellow",
+"#F7D959",
+"11400"
+],
+[
+"PLA Matte",
+"Desert Tan",
+"#E8DBB7",
+"11401"
+],
+[
+"PLA Silk",
+"Blue",
+"#147BD1",
+"13601"
+],
+[
+"PLA Silk",
+"Silver",
+"#EAECEB",
+"13104"
+],
+[
+"PLA Silk",
+"Green",
+"#4CE4A0",
+"13502"
+],
+[
+"PLA Silk",
+"Copper",
+"#5E4B3C",
+"13300"
+],
+[
+"PLA Silk",
+"Pink",
+"#EEB1C1",
+"13202"
+],
+[
+"PLA Silk",
+"Purple",
+"#854CE4",
+"13701"
+],
+[
+"PLA Silk",
+"White",
+"#FFFFFF",
+"13105"
+],
+[
+"PLA Silk",
+"Gold",
+"#E5B03D",
+"13401"
+],
+[
+"PLA Silk+",
+"Baby Blue",
+"#A8C6EE",
+"13603"
+],
+[
+"PLA Silk+",
+"Blue",
+"#008BDA",
+"13604"
+],
+[
+"PLA Silk+",
+"Titan Gray",
+"#5F6367",
+"13108"
+],
+[
+"PLA Silk+",
+"Silver",
+"#C8C8C8",
+"13109"
+],
+[
+"PLA Silk+",
+"Candy Green",
+"#018814",
+"13506"
+],
+[
+"PLA Silk+",
+"Mint",
+"#96DCB9",
+"13507"
+],
+[
+"PLA Silk+",
+"Purple",
+"#8671CB",
+"13702"
+],
+[
+"PLA Silk+",
+"Candy Red",
+"#D02727",
+"13205"
+],
+[
+"PLA Silk+",
+"Rose Gold",
+"#BA9594",
+"13206"
+],
+[
+"PLA Silk+",
+"Pink",
+"#F7ADA6",
+"13207"
+],
+[
+"PLA Silk+",
+"White",
+"#FFFFFF",
+"13110"
+],
+[
+"PLA Silk+",
+"Champagne",
+"#F3CFB2",
+"13404"
+],
+[
+"PLA Silk+",
+"Gold",
+"#F4A925",
+"13405"
+],
+[
+"PETG Translucent",
+"Translucent Orange",
+"#FF911A",
+"32300"
+],
+[
+"PETG Translucent",
+"Translucent Light Blue",
+"#61B0FF",
+"32600"
+],
+[
+"PETG Translucent",
+"Clear",
+"#000000",
+"32101"
+],
+[
+"PETG Translucent",
+"Translucent Gray",
+"#8E8E8E",
+"32100"
+],
+[
+"PETG Translucent",
+"Translucent Olive",
+"#748C45",
+"32500"
+],
+[
+"PETG Translucent",
+"Translucent Teal",
+"#77EDD7",
+"32501"
+],
+[
+"PETG Translucent",
+"Translucent Brown",
+"#C9A381",
+"32800"
+],
+[
+"PETG Translucent",
+"Translucent Purple",
+"#D6ABFF",
+"32700"
+],
+[
+"PETG Translucent",
+"Translucent Pink",
+"#F9C1BD",
+"32200"
+],
+[
+"PETG HF",
+"Orange",
+"#F75403",
+"33300"
+],
+[
+"PETG HF",
+"Blue",
+"#002E96",
+"33600"
+],
+[
+"PETG HF",
+"Lake Blue",
+"#1F79E5",
+"33601"
+],
+[
+"PETG HF",
+"Gray",
+"#ADB1B2",
+"33101"
+],
+[
+"PETG HF",
+"Dark Gray",
+"#515151",
+"33103"
+],
+[
+"PETG HF",
+"Green",
+"#00AE42",
+"33500"
+],
+[
+"PETG HF",
+"Lime Green",
+"#6EE53C",
+"33501"
+],
+[
+"PETG HF",
+"Forest Green",
+"#39541A",
+"33502"
+],
+[
+"PETG HF",
+"Black",
+"#000000",
+"33102"
+],
+[
+"PETG HF",
+"Peanut Brown",
+"#875718",
+"33801"
+],
+[
+"PETG HF",
+"Red",
+"#BC0900",
+"33200"
+],
+[
+"PETG HF",
+"White",
+"#FFFFFF",
+"33100"
+],
+[
+"PETG HF",
+"Yellow",
+"#FFD00B",
+"33400"
+],
+[
+"PETG HF",
+"Cream",
+"#F9DFB9",
+"33401"
+],
+[
+"PLA Lite",
+"Black",
+"#000000",
+"16100"
+],
+[
+"PLA Lite",
+"Yellow",
+"#EFE255",
+"16400"
+],
+[
+"PLA Lite",
+"White",
+"#FFFFFF",
+"16103"
+],
+[
+"PLA Lite",
+"Cyan",
+"#4DAFDA",
+"16600"
+],
+[
+"PLA Lite",
+"Red",
+"#C6001A",
+"16200"
+],
+[
+"PLA Lite",
+"Gray",
+"#999D9D",
+"16101"
+],
+[
+"PLA Translucent",
+"Red",
+"#B50011",
+"13210"
+],
+[
+"PLA Translucent",
+"Cherry Pink",
+"#F5B6CD",
+"13211"
+],
+[
+"PLA Translucent",
+"Orange",
+"#F74E02",
+"13301"
+],
+[
+"PLA Translucent",
+"Mellow Yellow",
+"#F5DBAB",
+"13410"
+],
+[
+"PLA Translucent",
+"Light Jade",
+"#96D8AF",
+"13510"
+],
+[
+"PLA Translucent",
+"Ice Blue",
+"#B8CDE9",
+"13610"
+],
+[
+"PLA Translucent",
+"Blue",
+"#0047BB",
+"13611"
+],
+[
+"PLA Translucent",
+"Teal",
+"#009FA1",
+"13612"
+],
+[
+"PLA Translucent",
+"Purple",
+"#8344B0",
+"13710"
+],
+[
+"PLA Translucent",
+"Lavender",
+"#B8ACD6",
+"13711"
+],
+[
+"PLA Tough+",
+"Black",
+"#000000",
+"12104"
+],
+[
+"PLA Tough+",
+"Gray",
+"#AFB1AE",
+"12105"
+],
+[
+"PLA Tough+",
+"Silver",
+"#959698",
+"12106"
+],
+[
+"PLA Tough+",
+"White",
+"#FFFFFF",
+"12107"
+],
+[
+"PLA Tough+",
+"Orange",
+"#DC3A27",
+"12301"
+],
+[
+"PLA Tough+",
+"Yellow",
+"#F4D53F",
+"12401"
+],
+[
+"PLA Tough+",
+"Cyan",
+"#009BD8",
+"12601"
+],
+[
+"PLA Lite",
+"Blue",
+"#004EA8",
+"16601"
+],
+[
+"PLA Lite",
+"Sunflower Yellow",
+"#FFB549",
+"16401"
+],
+[
+"PLA Lite",
+"Green",
+"#00BB31",
+"16501"
+],
+[
+"PLA Lite",
+"Orange",
+"#FF671F",
+"16301"
+],
+[
+"PLA Lite",
+"Matte Beige",
+"#ECC3B2",
+"16700"
+],
+[
+"PLA Lite",
+"Cocoa Brown",
+"#745335",
+"16800"
+],
+[
+"PLA Lite",
+"Dark Gray",
+"#8C8B8C",
+"16102"
+]
+]
+}

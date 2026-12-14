@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+{% block title %}{{ tool.title }} · DigiCraft Studio{% endblock %}
+{% block head %}
+<style>
+.rb{display:grid;grid-template-columns:minmax(270px,330px) 1fr;gap:20px;align-items:start}
+.rb .panel{gap:12px;max-height:calc(100vh - 40px);overflow:auto;position:sticky;top:12px}
+.rb h2{font-size:16px;margin:4px 0 0;color:var(--muted)}
+.rb .seg span{padding:5px 11px}
+.swatches{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.swatches button{width:28px;height:28px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px var(--soft);cursor:pointer;padding:0}
+.swatches button[aria-pressed="true"]{box-shadow:0 0 0 2px var(--accent)}
+.swatches input[type=color]{width:34px;height:30px;padding:1px;border:1px solid var(--soft);border-radius:8px;background:var(--bg);cursor:pointer}
+.stage{display:flex;flex-direction:column;gap:10px}
+.toolbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.toolbar button,.btn{font:600 14px Assistant,sans-serif;background:var(--surface);color:var(--ink);border:1px solid var(--soft);border-radius:999px;padding:6px 14px;cursor:pointer}
+.toolbar button:hover,.btn:hover{border-color:var(--accent);color:var(--accent)}
+.toolbar button:disabled{opacity:.4;pointer-events:none}
+.toolbar .hint{margin-inline-start:auto;font-size:13px;color:var(--muted)}
+.paper{position:relative;border-radius:var(--radius);overflow:hidden;border:1px solid var(--soft);touch-action:none;line-height:0;align-self:center;max-width:100%}
+.paper img.under{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
+.paper canvas{position:relative;display:block;max-width:100%;max-height:calc(100vh - 150px);cursor:crosshair}
+.paper .guide{position:absolute;inset:0;pointer-events:none}
+.rb .out{display:flex;flex-direction:column;gap:8px}
+.rb .out .downloads{justify-content:flex-start}
+.file-btn{position:relative;overflow:hidden;display:inline-block}
+.file-btn input{position:absolute;inset:0;opacity:0;cursor:pointer}
+@media (max-width:760px){
+  .rb{grid-template-columns:1fr}
+  .rb .panel{position:static;max-height:none;order:2}
+  .paper canvas{max-height:70vh}
+}
+</style>
+{% endblock %}
+{% macro rangef(f) %}
+  <label class="field">{{ f.label }}
+    <span class="range"><input type="range" name="{{ f.name }}" min="{{ f.min }}" max="{{ f.max }}" step="{{ f.step }}" value="{{ f.value }}" oninput="this.nextElementSibling.value=this.value"><output>{{ f.value }}</output></span>
+  </label>
+{% endmacro %}
+{% block body %}
+<a class="back" href="/room/{{ tool.category }}">→ חזרה לחדר</a>
+<h1>{{ tool.title }}</h1>
+<p class="muted">{{ tool.desc }}</p>
+<div class="rb">
+  <div class="card panel" id="controls">
+    <h2>חומר</h2>
+    <div class="seg" data-k="material">
+      <label><input type="radio" name="material" value="clay" checked><span>פלסטלינה</span></label>
+      <label><input type="radio" name="material" value="plastic"><span>פלסטיק מבריק</span></label>
+      <label><input type="radio" name="material" value="metal"><span>מתכת</span></label>
+      <label><input type="radio" name="material" value="ink"><span>דיו שטוח</span></label>
+    </div>
+    <h2>צבע</h2>
+    <div class="swatches" id="swatches">
+      <input type="color" id="color" value="#B0173A" aria-label="צבע חופשי">
+    </div>
+    <h2>מכחול</h2>
+    <label class="field">עובי
+      <span class="range"><input type="range" id="size" min="2" max="140" step="1" value="26"><output>26</output></span></label>
+    <label class="field">כמה הקו תפוח
+      <span class="range"><input type="range" id="puff" min="0.1" max="1.5" step="0.05" value="0.7"><output>0.7</output></span></label>
+    <div class="seg" data-k="profile">
+      <label><input type="radio" name="profile" value="round" checked><span>עגול</span></label>
+      <label><input type="radio" name="profile" value="soft"><span>רך</span></label>
+      <label><input type="radio" name="profile" value="flat"><span>שטוח</span></label>
+    </div>
+    <label class="field">שוליים מחוספסים
+      <span class="range"><input type="range" id="rough" min="0" max="1" step="0.05" value="0.15"><output>0.15</output></span></label>
+    <h2>איך הקו פוגש את מה שכבר צויר</h2>
+    <div class="seg" data-k="mode">
+      <label><input type="radio" name="mode" value="fuse" checked><span>מתמזג</span></label>
+      <label><input type="radio" name="mode" value="stack"><span>שכבה מעל</span></label>
+      <label><input type="radio" name="mode" value="press"><span>לוחץ פנימה</span></label>
+      <label><input type="radio" name="mode" value="erase"><span>מחק</span></label>
+    </div>
+    <h2>מראה</h2>
+    <div class="seg" data-k="mirror">
+      <label><input type="radio" name="mirror" value="none" checked><span>בלי</span></label>
+      <label><input type="radio" name="mirror" value="x"><span>ימין־שמאל</span></label>
+      <label><input type="radio" name="mirror" value="y"><span>למעלה־למטה</span></label>
+      <label><input type="radio" name="mirror" value="xy"><span>ארבעה</span></label>
+      <label><input type="radio" name="mirror" value="radial"><span>מנדלה</span></label>
+    </div>
+    <label class="field" id="radial-row" hidden>כמה חלקים במנדלה
+      <span class="range"><input type="range" id="segments" min="3" max="32" step="1" value="8"><output>8</output></span></label>
+    <details><summary>אור, רקע וקנבס</summary>
+      <label class="field">כיוון האור
+        <span class="range"><input type="range" id="light" min="0" max="360" step="5" value="135"><output>135</output></span></label>
+      <label class="field color">צבע רקע<input type="color" id="bg" value="#F9F4F1"></label>
+      <label class="field">צורת הקנבס (מתחיל קנבס חדש)
+        <select id="shape">
+          <option value="1200x1200">ריבוע</option>
+          <option value="1500x1000">לרוחב 3:2</option>
+          <option value="1000x1500">לאורך 2:3</option>
+          <option value="1600x900">רחב 16:9</option>
+        </select></label>
+      <span class="btn file-btn">סקיצה מתחת לציור (לא נשמרת)<input type="file" id="under-file" accept="image/*"></span>
+      <label class="field">שקיפות הסקיצה
+        <span class="range"><input type="range" id="under-op" min="0" max="1" step="0.05" value="0.35"><output>0.35</output></span></label>
+    </details>
+
+    <h2>שמירה</h2>
+    <div class="out">
+      <label class="check"><input type="checkbox" id="png-bg"> PNG עם רקע (בלי: רקע שקוף)</label>
+      <button type="button" class="btn" id="save-png">הורדת PNG</button>
+      <div class="toolbar">
+        <button type="button" id="save-proj">שמירת הציור לקובץ</button>
+        <span class="btn file-btn">פתיחת ציור שמור<input type="file" id="open-proj" accept=".dcrelief"></span>
+      </div>
+    </div>
+    <form id="stl-form" class="out" onsubmit="return false">
+      <h2>קובץ STL להדפסה</h2>
+      {% for f in tool.basic %}{{ rangef(f) }}{% endfor %}
+      {% for f in tool.advanced %}
+      <label class="field">{{ f.label }}
+        <select name="{{ f.name }}">{% for c in f.choices %}<option value="{{ c.value }}" {% if c.value == f.value %}selected{% endif %}>{{ c.label }}</option>{% endfor %}</select>
+      </label>
+      {% endfor %}
+      <button class="primary" id="make-stl">יצירת STL</button>
+      <p class="alert" id="stl-error" hidden></p>
+      <div id="stl-result" hidden>
+        <div class="downloads" id="stl-links"></div>
+        <ul class="notes" id="stl-notes"></ul>
+        <p class="muted small">נשמר בגלריה</p>
+      </div>
+    </form>
+  </div>
+
+  <section class="stage">
+    <div class="toolbar">
+      <button type="button" id="undo" disabled title="Ctrl+Z">ביטול</button>
+      <button type="button" id="redo" disabled title="Ctrl+Y">חזרה</button>
+      <button type="button" id="clear">ניקוי</button>
+      <span class="hint">Shift = קו ישר · [ ] = עובי · עט: לחץ משנה עובי</span>
+    </div>
+    <div class="paper" id="paper">
+      <img class="under" id="under" alt="" hidden>
+      <canvas id="cv" width="1200" height="1200" aria-label="קנבס ציור"></canvas>
+      <svg class="guide" id="guide" aria-hidden="true"></svg>
+    </div>
+  </section>
+</div>
+<script src="/static/relief_brush.js"></script>
+{% endblock %}
