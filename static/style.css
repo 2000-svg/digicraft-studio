@@ -149,3 +149,20 @@ summary{cursor:pointer;font-weight:600;color:var(--muted)}
 .modes{display:flex;flex-direction:column;gap:10px;align-items:flex-start;margin-top:8px}
 .events{margin:8px 0 0;padding-inline-start:18px;font-size:15px}
 .events li{margin:3px 0}
+
+/* מכונת כתיבה צבעונית */
+.tw textarea{font:inherit;font-weight:400;padding:10px 12px;border:1px solid var(--soft);border-radius:8px;background:var(--bg);color:var(--ink);width:100%;resize:vertical;min-height:140px}
+.tw textarea:focus{outline:2px solid var(--accent);outline-offset:1px}
+.tw-stage{display:flex;flex-direction:column;gap:12px}
+.tw-legend{display:flex;flex-direction:column;gap:6px;font-size:14px;text-align:start}
+.tw-row{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+.tw-row strong{min-width:4.2em;font-weight:700;color:var(--muted)}
+.tw-row button{display:inline-flex;align-items:center;gap:4px;border:0;background:none;padding:2px 0;font:inherit;color:var(--ink);cursor:pointer;direction:ltr}
+.tw-row button:hover{color:var(--accent)}
+.tw-row i{display:inline-block;height:1em;min-width:.25em;border-radius:1px}
+.tw-paper{background:#fff;border:1px solid var(--soft);border-radius:8px;box-shadow:0 4px 14px rgba(50,30,42,.06);overflow:auto;max-height:70vh}
+.tw-paper svg{display:block;width:100%;height:auto}
+.tw-tools{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.tw-tools .muted{margin:0}
+button.dl{background:none;font:inherit;font-weight:700;cursor:pointer}
+@media (max-width:760px){ .tw .result{order:-1} .tw textarea{min-height:96px} }
