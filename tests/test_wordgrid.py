@@ -125,3 +125,65 @@ def test_preview_needs_login(app):
 def test_empty_text_shows_error(client):
     r = client.post("/tool/words-colors", data={"text": "  "})
     assert "צריך להקליד" in r.text
+
+
+# ---------- תמונה ----------
+def _test_image():
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (400, 300), "white")
+    d = ImageDraw.Draw(im)
+    d.ellipse((50, 30, 350, 270), fill=(176, 23, 58))
+    d.rectangle((150, 100, 250, 200), fill=(50, 30, 42))
+    return im
+
+
+def test_image_grid_colours_from_picture_and_background_removed():
+    g = W.build_image_grid(_test_image(), cols=40, colors=4)
+    assert g.colors[0] == "#321E2A" and "#B0173A" in g.colors     # מהכהה לבהיר, בלי הלבן
+    assert len(g.colors) == 2
+    assert g.w <= 40 and not any(g.cells[0][:2])                   # הפינות (רקע) ריקות
+    svg, info = W.colors_svg(g, palette="image")
+    assert "#321E2A" in svg and info["colors"] == 2
+
+
+def test_image_all_kinds_and_knit_two_colours():
+    im = _test_image()
+    for k in W.KINDS:
+        out = W.make(k, "", {"palette": "image", "fill": "ramp"}, image=im)
+        assert out["files"]
+    out = W.make("knit", "", {}, image=im)
+    assert "24 עיניים" in out["notes"][0]
+
+
+def test_svg_upload_needs_renderer_and_bad_files_rejected():
+    with pytest.raises(ValueError):
+        W.open_upload(b"hello", "a.txt")
+    with pytest.raises(ValueError):
+        W.open_upload(b"not an image", "a.png")
+
+
+def _png_bytes():
+    import io
+    buf = io.BytesIO()
+    _test_image().save(buf, "PNG")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("slug", ["words-colors", "words-ascii", "words-cross", "words-knit"])
+def test_upload_image_preview_and_save(client, slug):
+    files = {"image": ("pic.png", _png_bytes(), "image/png")}
+    p = client.post(f"/tool/{slug}/preview", data={"source": "image", "remove_bg": "on", "img_cols": "30"}, files=files).json()
+    assert "<svg" in p["svg"] and not p.get("error")
+    r = client.post(f"/tool/{slug}", data={"source": "image", "remove_bg": "on", "img_cols": "30"}, files=files)
+    assert r.status_code == 200 and "הורדת" in r.text
+
+
+def test_upload_svg(client):
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect x="10" y="10" width="80" height="30" fill="#B0173A"/></svg>'
+    p = client.post("/tool/words-colors/preview", data={"source": "image"}, files={"image": ("a.svg", svg, "image/svg+xml")}).json()
+    assert "<svg" in p["svg"] and not p.get("error")
+
+
+def test_image_source_without_file_shows_error(client):
+    p = client.post("/tool/words-colors/preview", data={"source": "image"}).json()
+    assert "קובץ" in p["error"]

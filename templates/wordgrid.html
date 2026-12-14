@@ -9,10 +9,25 @@
   {% for t in word_tools %}<a href="/tool/{{ t.slug }}"{% if t.slug == tool.slug %} aria-current="page"{% endif %}>{{ t.title }}</a>{% endfor %}
 </nav>
 <div class="workbench wg{% if result %} has-result{% endif %}">
-  <form class="card panel" method="post" id="wg-form" onsubmit="this.querySelector('.primary').classList.add('busy');this.querySelector('.primary').textContent='שומרת…'">
-    <label class="field">מה לכתוב
-      <textarea name="text" id="wg-text" rows="3" maxlength="{{ max_chars }}" placeholder="מילה, שם או מספר. Enter = שורה חדשה" autofocus>{{ values.get('text', '') }}</textarea>
-    </label>
+  <form class="card panel" method="post" enctype="multipart/form-data" id="wg-form" onsubmit="this.querySelector('.primary').classList.add('busy');this.querySelector('.primary').textContent='שומרת…'">
+    {% set src = values.get('source', 'text') %}
+    <div class="seg wg-source" role="radiogroup" aria-label="מאיפה הסכמה">
+      <label><input type="radio" name="source" value="text" {% if src != 'image' %}checked{% endif %}><span>טקסט</span></label>
+      <label><input type="radio" name="source" value="image" {% if src == 'image' %}checked{% endif %}><span>תמונה</span></label>
+    </div>
+    <div class="wg-text-only">
+      <label class="field">מה לכתוב
+        <textarea name="text" id="wg-text" rows="3" maxlength="{{ max_chars }}" placeholder="מילה, שם או מספר. Enter = שורה חדשה" autofocus>{{ values.get('text', '') }}</textarea>
+      </label>
+    </div>
+    <div class="wg-image-only">
+      <label class="drop">
+        <input type="file" name="image" id="wg-image" accept=".jpg,.jpeg,.png,.svg,.webp,image/jpeg,image/png,image/svg+xml">
+        <span id="wg-image-name">בחירת תמונה</span>
+        <small>JPG, PNG או SVG, עד 15MB. {% if tool.kind == 'knit' %}הכהה הופך לחוט ב'.{% else %}הצבעים נלקחים מהתמונה.{% endif %}</small>
+      </label>
+      {% for f in tool.image_fields %}{{ control(f) }}{% endfor %}
+    </div>
     {% for f in tool.basic %}{{ control(f) }}{% endfor %}
     <details><summary>הגדרות מתקדמות</summary>
       {% for f in tool.advanced %}{{ control(f) }}{% endfor %}
@@ -43,6 +58,16 @@
 (function () {
   const form = document.getElementById("wg-form");
   const ta = document.getElementById("wg-text");
+  const file = document.getElementById("wg-image");
+  const fname = document.getElementById("wg-image-name");
+  const isImage = () => form.elements.source.value === "image";
+  function mode() {
+    form.classList.toggle("is-image", isImage());
+    // בתמונה: ברירת המחדל היא הצבעים של התמונה
+    const pal = form.elements.palette;
+    if (pal && isImage() && !pal.dataset.touched) pal.value = "image";
+    if (pal && !isImage() && !pal.dataset.touched && pal.value === "image") pal.value = "studio";
+  }
   const paper = document.getElementById("wg-paper");
   const notes = document.getElementById("wg-notes");
   const err = document.getElementById("wg-error");
@@ -74,7 +99,13 @@
   }
   function soon() { clearTimeout(timer); timer = setTimeout(refresh, 220); }
   form.addEventListener("input", soon);
-  form.addEventListener("change", soon);
+  form.addEventListener("change", e => {
+    if (e.target.name === "palette") e.target.dataset.touched = "1";
+    if (e.target.name === "source") mode();
+    if (e.target === file) fname.textContent = file.files[0] ? file.files[0].name : "בחירת תמונה";
+    soon();
+  });
+  mode();
   if (copy) copy.onclick = async () => {
     // תו כיווניות בשורות עם עברית, כדי שוואטסאפ/פנקס רשימות לא יהפכו את הציור
     const txt = lastAscii.split("\n").map(l => /[֐-׿]/.test(l) ? "‭" + l : l).join("\n");
@@ -82,7 +113,7 @@
     catch (e) { const s = getSelection(), r = document.createRange(); r.selectNodeContents(pre); s.removeAllRanges(); s.addRange(r); copy.textContent = "סמני והעתיקי (Ctrl+C)"; }
     setTimeout(() => copy.textContent = "העתקת הטקסט", 2000);
   };
-  if (ta.value.trim()) refresh();
+  if (ta.value.trim() || (isImage() && file.files.length)) refresh();
 })();
 </script>
 {% endblock %}

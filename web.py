@@ -354,13 +354,28 @@ _WORD_TOOLS = {
 }
 
 
+def _word_image_fields(kind):
+    """הגדרות שמופיעות רק כשמעלים תמונה."""
+    rng = lambda name, label, lo, hi, step, v: {"name": name, "type": "range", "label": label,
+                                                "min": lo, "max": hi, "step": step, "value": v}
+    if kind == "knit":
+        f = [rng("img_cols", "רוחב בעיניים (עד 24, אם פחות הוא חוזר)", 4, 24, 1, 24)]
+    else:
+        f = [rng("img_cols", "רוחב התמונה במשבצות" + (" (כל משבצת 0.5 מ\"מ)" if kind == "colors" else ""),
+                 10, wordgrid.MAX_IMAGE_COLS, 1, 60 if kind != "ascii" else 50),
+             rng("img_colors", "כמה צבעים לקחת מהתמונה", 2, 8, 1, 4)]
+    f.append({"name": "remove_bg", "type": "checkbox", "label": "הסרת רקע (הצבע של השוליים נשאר ריק)", "value": True})
+    return f
+
+
 def _add_word_tools(tools):
     for kind, slug in WORD_SLUGS.items():
         basic, adv = _word_fields(kind)
+        img = _word_image_fields(kind)
         title, desc = _WORD_TOOLS[kind]
         tools[slug] = {
-            "slug": slug, "category": "words", "title": title, "desc": desc, "kind": kind,
-            "fn": None, "names": [], "fields": {f["name"]: f for f in basic + adv},
+            "slug": slug, "category": "words", "title": title, "desc": desc, "kind": kind, "image_fields": img,
+            "fn": None, "names": [], "fields": {f["name"]: f for f in basic + adv + img},
             "file_field": None, "image_optional": True, "basic": basic, "advanced": adv,
             "sample": f"samples/{slug}.jpg", "can_simplify": False,
             "button": "שמירה והורדה", "handler": "wordgrid", "template": "wordgrid.html",
@@ -1096,7 +1111,35 @@ async def relief_brush_export(request: Request, heights: UploadFile = File(...),
 def _word_values(tool, form):
     values = {name: _coerce(f, form.get(name)) for name, f in tool["fields"].items()}
     values["text"] = str(form.get("text") or "")[:wordgrid.MAX_CHARS]
+    values["source"] = "image" if form.get("source") == "image" else "text"
+    if values["source"] == "image" and "remove_bg" not in form and "img_cols" not in form:
+        values["remove_bg"] = True      # טופס בלי הגדרות התמונה: ברירת המחדל
     return values
+
+
+def _svg_to_pil(svg_text):
+    from PIL import Image
+    with tempfile.TemporaryDirectory() as tmp:
+        p = _render_png(svg_text, os.path.join(tmp, "u.png"), 1200)
+        if not p:
+            return None
+        img = Image.open(p)
+        img.load()
+        return img
+
+
+async def _word_image(form):
+    """מחזיר (תמונה או None, הודעת שגיאה או None)."""
+    up = form.get("image")
+    if up is None or not getattr(up, "filename", ""):
+        return None, "צריך לבחור קובץ תמונה (JPG, PNG או SVG)."
+    data = await up.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        return None, "הקובץ גדול מדי (עד 15MB)."
+    try:
+        return wordgrid.open_upload(data, up.filename, render_svg=_svg_to_pil), None
+    except ValueError as ex:
+        return None, str(ex)
 
 
 def _pdf_render(svg, png, dpi):
@@ -1124,27 +1167,38 @@ async def word_preview(request: Request, slug: str):
     tool = CATALOG.get(slug)
     if not tool or tool.get("handler") != "wordgrid":
         return JSONResponse({"error": "כלי לא מוכר"}, status_code=404)
-    values = _word_values(tool, await request.form())
-    if not values["text"].strip():
+    form = await request.form()
+    values = _word_values(tool, form)
+    image = None
+    if values["source"] == "image":
+        image, err = await _word_image(form)
+        if err:
+            return JSONResponse({"svg": "", "ascii": "", "notes": [], "error": err})
+    elif not values["text"].strip():
         return JSONResponse({"svg": "", "ascii": "", "notes": []})
     try:
-        out = wordgrid.make(tool["kind"], values["text"], values)
+        out = wordgrid.make(tool["kind"], values["text"], values, image=image)
     except ValueError as ex:
         return JSONResponse({"error": str(ex)})
     return JSONResponse({"svg": out["preview"], "ascii": out["ascii"], "notes": out["notes"]})
 
 
-def _run_wordgrid(request, tool, form):
+async def _run_wordgrid(request, tool, form):
     values = _word_values(tool, form)
 
     def fail(msg):
         return _page(request, "wordgrid.html", tool=tool, values=values, result=None, error=msg)
 
-    if not values["text"].strip():
+    image = None
+    if values["source"] == "image":
+        image, err = await _word_image(form)
+        if err:
+            return fail(err)
+    elif not values["text"].strip():
         return fail("צריך להקליד משהו קודם.")
     started = time.time()
     try:
-        out = wordgrid.make(tool["kind"], values["text"], values, render=_pdf_render, full=True)
+        out = wordgrid.make(tool["kind"], values["text"], values, render=_pdf_render, full=True, image=image)
     except ValueError as ex:
         return fail(str(ex))
     os.makedirs(engines.HISTORY_DIR, exist_ok=True)
@@ -1229,7 +1283,7 @@ async def tool_run(request: Request, slug: str, image: UploadFile | None = File(
     if tool.get("handler") == "relief_brush":
         return RedirectResponse(f"/tool/{slug}", status_code=303)
     if tool.get("handler") == "wordgrid":
-        return _run_wordgrid(request, tool, form)
+        return await _run_wordgrid(request, tool, form)
     if tool.get("handler") == "typewriter":
         return _run_typewriter(request, tool, form)
     user = current_user(request)
