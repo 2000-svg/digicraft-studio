@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% from "_controls.html" import control with context %}
+{% block title %}{{ tool.title }} · סכמות מילים · DigiCraft Studio{% endblock %}
+{% block body %}
+<a class="back" href="/room/{{ tool.category }}">→ חזרה לחדר</a>
+<h1>{{ tool.title }}</h1>
+<p class="muted">{{ tool.desc }}</p>
+<nav class="chips" aria-label="סוגי סכמה">
+  {% for t in word_tools %}<a href="/tool/{{ t.slug }}"{% if t.slug == tool.slug %} aria-current="page"{% endif %}>{{ t.title }}</a>{% endfor %}
+</nav>
+<div class="workbench wg{% if result %} has-result{% endif %}">
+  <form class="card panel" method="post" id="wg-form" onsubmit="this.querySelector('.primary').classList.add('busy');this.querySelector('.primary').textContent='שומרת…'">
+    <label class="field">מה לכתוב
+      <textarea name="text" id="wg-text" rows="3" maxlength="{{ max_chars }}" placeholder="מילה, שם או מספר. Enter = שורה חדשה" autofocus>{{ values.get('text', '') }}</textarea>
+    </label>
+    {% for f in tool.basic %}{{ control(f) }}{% endfor %}
+    <details><summary>הגדרות מתקדמות</summary>
+      {% for f in tool.advanced %}{{ control(f) }}{% endfor %}
+    </details>
+    {% if error %}<p class="alert">{{ error }}</p>{% endif %}
+    <button class="primary">{{ tool.button }}</button>
+    <small class="muted">התצוגה מתעדכנת בזמן ההקלדה. השמירה מוסיפה לגלריה ונותנת את הקבצים להורדה.</small>
+  </form>
+  <section class="card result wg-stage">
+    <div class="wg-paper" id="wg-paper" aria-live="polite">
+      {% if not values.get('text') %}<img class="placeholder" src="/static/{{ tool.sample }}" alt="">{% endif %}
+    </div>
+    {% if tool.kind == 'ascii' %}
+    <pre class="wg-ascii" id="wg-ascii" dir="ltr" hidden></pre>
+    <button type="button" class="dl small" id="wg-copy" hidden>העתקת הטקסט</button>
+    {% endif %}
+    <p class="alert" id="wg-error" hidden></p>
+    <ul class="notes" id="wg-notes"></ul>
+    {% if result %}
+      <div class="downloads">
+        {% for d in result.downloads %}<a class="dl" href="/files/{{ d.name }}?download=1">הורדת {{ d.kind }}</a>{% endfor %}
+      </div>
+      <p class="muted small">נשמר בגלריה · {{ result.seconds }} שניות</p>
+    {% endif %}
+  </section>
+</div>
+<script>
+(function () {
+  const form = document.getElementById("wg-form");
+  const ta = document.getElementById("wg-text");
+  const paper = document.getElementById("wg-paper");
+  const notes = document.getElementById("wg-notes");
+  const err = document.getElementById("wg-error");
+  const pre = document.getElementById("wg-ascii");
+  const copy = document.getElementById("wg-copy");
+  let timer = null, seq = 0, lastAscii = "";
+
+  async function refresh() {
+    const my = ++seq;
+    const data = new FormData(form);
+    let res;
+    try {
+      const r = await fetch(location.pathname + "/preview", {method: "POST", body: data});
+      if (r.status === 401) { location.href = "/login?next=" + encodeURIComponent(location.pathname); return; }
+      res = await r.json();
+    } catch (e) { return; }
+    if (my !== seq) return;              // תשובה ישנה, כבר הקלדת עוד
+    err.hidden = !res.error;
+    err.textContent = res.error || "";
+    if (res.error) return;
+    paper.innerHTML = res.svg || "";
+    notes.textContent = "";
+    for (const n of res.notes || []) { const li = document.createElement("li"); li.textContent = n; notes.appendChild(li); }
+    if (pre) {
+      lastAscii = res.ascii || "";
+      pre.textContent = lastAscii;
+      pre.hidden = copy.hidden = !lastAscii;
+    }
+  }
+  function soon() { clearTimeout(timer); timer = setTimeout(refresh, 220); }
+  form.addEventListener("input", soon);
+  form.addEventListener("change", soon);
+  if (copy) copy.onclick = async () => {
+    // תו כיווניות בשורות עם עברית, כדי שוואטסאפ/פנקס רשימות לא יהפכו את הציור
+    const txt = lastAscii.split("\n").map(l => /[֐-׿]/.test(l) ? "‭" + l : l).join("\n");
+    try { await navigator.clipboard.writeText(txt); copy.textContent = "הועתק ✓"; }
+    catch (e) { const s = getSelection(), r = document.createRange(); r.selectNodeContents(pre); s.removeAllRanges(); s.addRange(r); copy.textContent = "סמני והעתיקי (Ctrl+C)"; }
+    setTimeout(() => copy.textContent = "העתקת הטקסט", 2000);
+  };
+  if (ta.value.trim()) refresh();
+})();
+</script>
+{% endblock %}
