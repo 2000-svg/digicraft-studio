@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}הרשמה · DigiCraft Studio{% endblock %}
+{% block body %}
+<section class="login card">
+  <h1>הרשמה לסטודיו</h1>
+  {% if done == "pending" %}
+    <p class="note">תודה! החשבון נוצר ומחכה לאישור. אחרי האישור אפשר להיכנס עם שם המשתמש והסיסמה שבחרת.</p>
+    <p class="switch"><a href="/login">לדף הכניסה</a></p>
+  {% elif mode == "closed" %}
+    <p class="note">ההרשמה סגורה כרגע.</p>
+    <p class="switch"><a href="/login">לדף הכניסה</a></p>
+  {% else %}
+    {% if mode == "approval" %}<p class="muted small">חשבון חדש נפתח אחרי אישור של מנהלת האתר.</p>{% endif %}
+    {% if error %}<p class="alert">{{ error }}</p>{% endif %}
+    <form method="post" action="/register">
+      <label>שם משתמש<input name="username" value="{{ form.username or '' }}" autocomplete="username" required minlength="3" maxlength="30"></label>
+      <label>דוא"ל<input name="email" type="email" value="{{ form.email or '' }}" autocomplete="email" required maxlength="120"></label>
+      <label>סיסמה<input name="password" type="password" autocomplete="new-password" required minlength="8"></label>
+      <label>סיסמה שוב<input name="password2" type="password" autocomplete="new-password" required minlength="8"></label>
+      <label class="hp" aria-hidden="true">אתר<input name="website" tabindex="-1" autocomplete="off"></label>
+      <button class="primary">הרשמה</button>
+    </form>
+    <p class="switch">כבר יש לך חשבון? <a href="/login">כניסה</a></p>
+  {% endif %}
+</section>
+{% endblock %}

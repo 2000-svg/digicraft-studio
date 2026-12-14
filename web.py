@@ -14,6 +14,7 @@ import shutil
 import tempfile
 import threading
 import time
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
@@ -370,8 +371,26 @@ def _add_word_tools(tools):
 CATALOG = build_catalog()
 
 # ------------------------------------------------------------------
-# כניסה: משתמשת אחת (מנהלת), עוגייה חתומה
+# כניסה: המנהלת ומשתמשים שאושרו, עוגייה חתומה
 # ------------------------------------------------------------------
+SETTINGS_FILE = os.path.join(engines.DATA_DIR, "settings.json")
+SIGNUP_MODES = {
+    "approval": "באישור שלי: חשבון חדש מחכה עד שאאשר אותו",
+    "open": "פתוחה: כל מי שנרשם/ת נכנס/ת מיד",
+    "closed": "סגורה: אי אפשר להירשם",
+}
+MAX_PENDING = 50                 # לא יותר מזה חשבונות שמחכים לאישור, נגד הצפה
+SIGNUPS_PER_IP_PER_HOUR = 5
+_signups_by_ip = {}
+
+
+def _users():
+    return engines.load_json(engines.USERS_FILE, {})
+
+
+def signup_mode():
+    mode = engines.load_json(SETTINGS_FILE, {}).get("signup", "approval")
+    return mode if mode in SIGNUP_MODES else "approval"
 
 
 def _sign(value):
@@ -393,10 +412,18 @@ def current_user(request):
         return None
     if not ts.isdigit() or time.time() - int(ts) > SESSION_TTL:
         return None
-    users = engines.load_json(engines.USERS_FILE, {})
-    if users.get(user, {}).get("role") != "admin":
+    # בכל בקשה בודקים שוב: חשבון שנחסם או נמחק יוצא מיד
+    if engines.user_status(_users().get(user)) != "active":
         return None
     return user
+
+
+def is_admin(user):
+    return bool(user) and _users().get(user, {}).get("role") == "admin"
+
+
+def csrf_token(user):
+    return _sign(f"csrf|{user}")[:32]
 
 
 # ------------------------------------------------------------------
@@ -411,6 +438,10 @@ templates.env.globals.update(categories=CATEGORIES, simplify_levels=SIMPLIFY_LEV
 
 def _page(request, name, **ctx):
     ctx.setdefault("user", current_user(request))
+    ctx["admin"] = is_admin(ctx["user"])
+    if ctx["admin"]:
+        ctx["pending_count"] = sum(1 for u in _users().values() if engines.user_status(u) == "pending")
+        ctx.setdefault("csrf", csrf_token(ctx["user"]))
     if name == "wordgrid.html":
         ctx.setdefault("word_tools", _tools_in("words"))
         ctx.setdefault("max_chars", wordgrid.MAX_CHARS)
@@ -428,19 +459,31 @@ def _password_missing():
     return not os.environ.get("ADMIN_PASSWORD", "").strip()
 
 
+def _login_page(request, next="/", error=None, info=None):
+    return _page(request, "login.html", next=next, error=error, info=info,
+                 no_password=_password_missing(), signup=signup_mode() != "closed")
+
+
 @api.get("/login", response_class=HTMLResponse)
 def login_page(request: Request, next: str = "/"):
-    return _page(request, "login.html", next=next, error=None, no_password=_password_missing())
+    return _login_page(request, next)
 
 
 @api.post("/login")
 def login_submit(request: Request, username: str = Form(""), password: str = Form(""), next: str = Form("/")):
+    name = (username or "").strip().lower()
+    if not engines._login_locked(name):
+        ud = _users().get(name)
+        status = engines.user_status(ud)
+        if status in ("pending", "blocked") and engines.verify_password((password or "").strip(), ud.get("password")):
+            msg = ("החשבון נוצר ומחכה לאישור. אפשר יהיה להיכנס אחרי שיאושר." if status == "pending"
+                   else "החשבון הזה לא פעיל. לשאלות אפשר לפנות למנהלת האתר.")
+            return _login_page(request, next, info=msg)
     user, _badge, _msg = engines.handle_login(username, password)
-    users = engines.load_json(engines.USERS_FILE, {})
-    if user == "guest" or users.get(user, {}).get("role") != "admin":
-        locked = engines._login_locked((username or "").strip().lower())
-        error = "יותר מדי ניסיונות. נסי שוב בעוד 15 דקות." if locked else "שם משתמש או סיסמה שגויים."
-        return _page(request, "login.html", next=next, error=error, no_password=_password_missing())
+    if user == "guest" or engines.user_status(_users().get(user)) != "active":
+        locked = engines._login_locked(name)
+        error = "יותר מדי ניסיונות. נסו שוב בעוד 15 דקות." if locked else "שם משתמש או סיסמה שגויים."
+        return _login_page(request, next, error=error)
     target = next if next.startswith("/") and not next.startswith("//") else "/"
     resp = RedirectResponse(target, status_code=303)
     resp.set_cookie(SESSION_COOKIE, make_session(user), max_age=SESSION_TTL, httponly=True,
@@ -453,6 +496,127 @@ def logout():
     resp = RedirectResponse("/login", status_code=303)
     resp.delete_cookie(SESSION_COOKIE)
     return resp
+
+
+def _client_ip(request):
+    return request.client.host if request.client else "?"
+
+
+def _signup_allowed_from(ip):
+    now = time.time()
+    recent = [t for t in _signups_by_ip.get(ip, []) if now - t < 3600]
+    _signups_by_ip[ip] = recent
+    return len(recent) < SIGNUPS_PER_IP_PER_HOUR
+
+
+@api.get("/register", response_class=HTMLResponse)
+def register_page(request: Request):
+    if current_user(request):
+        return RedirectResponse("/", status_code=303)
+    return _page(request, "register.html", mode=signup_mode(), error=None, done=None, form={})
+
+
+@api.post("/register", response_class=HTMLResponse)
+def register_submit(request: Request, username: str = Form(""), email: str = Form(""),
+                    password: str = Form(""), password2: str = Form(""), website: str = Form("")):
+    mode = signup_mode()
+    form = {"username": username[:30], "email": email[:120]}
+
+    def fail(msg):
+        return _page(request, "register.html", mode=mode, error=msg, done=None, form=form)
+
+    if mode == "closed":
+        return fail("ההרשמה סגורה כרגע.")
+    if website:  # שדה נסתר שרק רובוטים ממלאים
+        return _page(request, "register.html", mode=mode, error=None, done="pending", form={})
+    if password != password2:
+        return fail("שתי הסיסמאות לא זהות.")
+    ip = _client_ip(request)
+    if not _signup_allowed_from(ip):
+        return fail("יותר מדי הרשמות מהחיבור הזה. נסו שוב בעוד שעה.")
+    status = "active" if mode == "open" else "pending"
+    if status == "pending" and sum(1 for u in _users().values() if engines.user_status(u) == "pending") >= MAX_PENDING:
+        return fail("יש כרגע יותר מדי בקשות שממתינות לאישור. נסו שוב מאוחר יותר.")
+    user, err = engines.register_user(username, email, password, status=status)
+    if err:
+        return fail(err)
+    _signups_by_ip.setdefault(ip, []).append(time.time())
+    if status == "active":
+        resp = RedirectResponse("/", status_code=303)
+        resp.set_cookie(SESSION_COOKIE, make_session(user), max_age=SESSION_TTL, httponly=True,
+                        samesite="lax", secure=request.url.scheme == "https")
+        return resp
+    return _page(request, "register.html", mode=mode, error=None, done="pending", form={})
+
+
+def _need_admin(request):
+    user = current_user(request)
+    if user is None:
+        return None, RedirectResponse("/login?next=/admin", status_code=303)
+    if not is_admin(user):
+        return None, _page(request, "404.html")
+    return user, None
+
+
+@api.get("/admin", response_class=HTMLResponse)
+def admin_page(request: Request, msg: str = ""):
+    admin, r = _need_admin(request)
+    if r:
+        return r
+    users = _users()
+    stats = engines.load_json(engines.STATS_FILE, {})
+    rows = []
+    for name, ud in users.items():
+        rows.append({"name": name, "email": ud.get("email", ""), "admin": ud.get("role") == "admin",
+                     "status": engines.user_status(ud), "created": ud.get("created_at", ""),
+                     "last_login": ud.get("last_login", ""), "creations": ud.get("creations_count", 0),
+                     "downloads": ud.get("downloads", 0)})
+    order = {"pending": 0, "active": 1, "blocked": 2}
+    rows.sort(key=lambda r: (not r["admin"], order.get(r["status"], 3), r["name"]))
+    totals = {"users": sum(1 for r in rows if r["status"] == "active"),
+              "pending": sum(1 for r in rows if r["status"] == "pending"),
+              "logins": stats.get("total_logins", 0), "generations": stats.get("total_generations", 0),
+              "downloads": stats.get("total_downloads", 0)}
+    events = [e for e in stats.get("recent_events", []) if isinstance(e, dict)][:15]
+    return _page(request, "admin.html", rows=rows, totals=totals, events=events, mode=signup_mode(),
+                 modes=SIGNUP_MODES, msg=msg)
+
+
+ADMIN_ACTIONS = {"approve": "אושר/ה", "block": "נחסם/ה", "unblock": "הוחזר/ה לפעילות", "delete": "נמחק/ה"}
+
+
+@api.post("/admin/user")
+def admin_user_action(request: Request, name: str = Form(""), action: str = Form(""), csrf: str = Form("")):
+    admin, r = _need_admin(request)
+    if r:
+        return r
+    if not hmac.compare_digest(csrf, csrf_token(admin)) or action not in ADMIN_ACTIONS:
+        return RedirectResponse("/admin", status_code=303)
+    users = _users()
+    ud = users.get(name)
+    if not ud or ud.get("role") == "admin":
+        return RedirectResponse("/admin", status_code=303)
+    if action == "delete":
+        users.pop(name)
+    else:
+        ud["status"] = "blocked" if action == "block" else "active"
+    engines.save_json(engines.USERS_FILE, users)
+    engines.log_event(f"מנהלת: {name} {ADMIN_ACTIONS[action]}")
+    return RedirectResponse("/admin?msg=" + quote(f"{name} {ADMIN_ACTIONS[action]}"), status_code=303)
+
+
+@api.post("/admin/signup")
+def admin_signup_mode(request: Request, mode: str = Form(""), csrf: str = Form("")):
+    admin, r = _need_admin(request)
+    if r:
+        return r
+    if hmac.compare_digest(csrf, csrf_token(admin)) and mode in SIGNUP_MODES:
+        settings = engines.load_json(SETTINGS_FILE, {})
+        settings["signup"] = mode
+        engines.save_json(SETTINGS_FILE, settings)
+        engines.log_event(f"מנהלת: מצב הרשמה שונה ל-{mode}")
+        return RedirectResponse("/admin?msg=" + quote("מצב ההרשמה נשמר"), status_code=303)
+    return RedirectResponse("/admin", status_code=303)
 
 
 def _tools_in(cat):
@@ -1127,14 +1291,47 @@ async def tool_run(request: Request, slug: str, image: UploadFile | None = File(
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def _owns_file(user, name):
+    """קובץ שייך למשתמש אם הוא נוצר באחת היצירות שלו (כולל קבצים נלווים כמו _simple.svg או .pes)."""
+    for it in engines.load_json(engines.HISTORY_META, []):
+        if it.get("user") != user:
+            continue
+        for key in ("svg_path", "png_path", "stl_path"):
+            p = it.get(key)
+            if not p:
+                continue
+            base = os.path.basename(p)
+            stem = os.path.splitext(base)[0]
+            if name == base or (name.startswith(stem) and name[len(stem):len(stem) + 1] in (".", "_")):
+                return True
+    return False
+
+
+def _may_open(user, name):
+    return is_admin(user) or _owns_file(user, name)
+
+
+def _count_download(user):
+    users = _users()
+    if user in users:
+        users[user]["downloads"] = users[user].get("downloads", 0) + 1
+        engines.save_json(engines.USERS_FILE, users)
+    stats = engines.load_json(engines.STATS_FILE, {})
+    stats["total_downloads"] = stats.get("total_downloads", 0) + 1
+    engines.save_json(engines.STATS_FILE, stats)
+
+
 @api.get("/files/{name}")
 def get_file(request: Request, name: str, download: int = 0):
     if current_user(request) is None:
         return RedirectResponse("/login", status_code=303)
+    user = current_user(request)
     safe = os.path.basename(name)
     path = os.path.join(engines.HISTORY_DIR, safe)
-    if safe != name or not os.path.isfile(path):
+    if safe != name or not os.path.isfile(path) or not _may_open(user, safe):
         return HTMLResponse("לא נמצא", status_code=404)
+    if download:
+        _count_download(user)
     resp = FileResponse(path, filename=safe if download else None)
     if safe.endswith(".svg"):
         # קובץ SVG יכול להכיל סקריפט; מגישים אותו "בארגז חול" כדי שלא ירוץ באתר
@@ -1146,8 +1343,12 @@ def get_file(request: Request, name: str, download: int = 0):
 def gallery(request: Request):
     if (r := _need_login(request)):
         return r
+    user = current_user(request)
+    admin = is_admin(user)
     items = []
     for it in engines.clean_and_load_history():
+        if not admin and it.get("user") != user:
+            continue
         files = []
         for key in ("png_path", "svg_path", "stl_path"):
             p = it.get(key)
@@ -1164,7 +1365,9 @@ def gallery(request: Request):
                                           "kind": "רקמה ZIP" if ext.endswith("zip") else ("G-code" if ext == ".gcode" else ext[1:].upper())})
         if files:
             png = next((f["name"] for f in files if f["kind"] == "PNG"), None)
-            items.append({"title": hebrew_label(it.get("room", "")), "date": it.get("date", ""), "png": png, "files": files})
+            owner = it.get("user", "")
+            items.append({"title": hebrew_label(it.get("room", "")), "date": it.get("date", ""), "png": png, "files": files,
+                          "owner": owner if admin and owner != user else ""})
     return _page(request, "gallery.html", items=items, days=engines.RETENTION_SECONDS // 86400)
 
 

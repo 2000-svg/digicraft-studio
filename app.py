@@ -192,8 +192,11 @@ def load_json(path, default_val):
 
 
 def save_json(path, data):
-    with open(path, "w", encoding="utf-8") as f:
+    # כתיבה לקובץ זמני ואז החלפה, כך ששני משתמשים בו־זמנית לא ישאירו קובץ חצי כתוב
+    tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
 
 
 def log_event(event_text):
@@ -217,6 +220,8 @@ def handle_login(username, password):
     users = load_json(USERS_FILE, {})
     if u in users and verify_password(p, users[u].get("password")):
         _failed_logins.pop(u, None)
+        if user_status(users[u]) != "active":
+            return "guest", "👤 מצב אורח (ללא שמירה בגלריה)", "<div class='telemetry-box' style='color:#ffb74d;'>החשבון עדיין ממתין לאישור של מנהלת האתר.</div>"
         if not is_hashed(users[u].get("password")):
             users[u]["password"] = hash_password(p)
         users[u]["last_login"] = time.strftime("%d/%m/%Y %H:%M")
@@ -232,32 +237,61 @@ def handle_login(username, password):
     return "guest", "👤 מצב אורח (ללא שמירה בגלריה)", "<div class='telemetry-box' style='color:#ff5252;'>שם משתמש או סיסמה שגויים.</div>"
 
 
-def handle_register(username, email, password):
+USERNAME_RE = re.compile(r"[\w.\-]{3,30}")
+EMAIL_RE = re.compile(r"[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+")
+
+
+def user_status(udata):
+    """active = יכול/ה להיכנס, pending = ממתין/ה לאישור, blocked = חסום/ה.
+    למנהלת תמיד active. חשבון רגיל ישן בלי סטטוס נחשב ממתין, כדי שמנהלת האתר תאשר אותו קודם."""
+    if not udata:
+        return None
+    if udata.get("role") == "admin":
+        return "active"
+    return udata.get("status", "pending")
+
+
+def register_user(username, email, password, status="pending"):
+    """יוצר חשבון רגיל. מחזיר (שם משתמש, None) בהצלחה, או (None, הודעת שגיאה)."""
     u = (username or "").strip().lower()
     e = (email or "").strip().lower()
     p = (password or "").strip()
-    if u in RESERVED_USERNAMES or "אורח" in u:
-        return "guest", "👤 מצב אורח", "<div class='telemetry-box' style='color:#ff5252;'>שם המשתמש הזה שמור. נא לבחור שם אחר.</div>"
-    if len(u) < 2 or len(p) < 8 or "@" not in e:
-        return "guest", "👤 מצב אורח", "<div class='telemetry-box' style='color:#ff5252;'>נא להזין שם משתמש (לפחות 2 תווים), דוא\"ל תקין וסיסמה (לפחות 8 תווים).</div>"
+    if u in RESERVED_USERNAMES or "אורח" in u or u == ADMIN_USERNAME:
+        return None, "שם המשתמש הזה שמור. נא לבחור שם אחר."
+    if not USERNAME_RE.fullmatch(u):
+        return None, "שם משתמש: 3 עד 30 תווים, אותיות, ספרות, נקודה, מקף או קו תחתון, בלי רווחים."
+    if not EMAIL_RE.fullmatch(e) or len(e) > 120:
+        return None, "נא להזין כתובת דוא\"ל תקינה."
+    if len(p) < 8:
+        return None, "הסיסמה צריכה להכיל לפחות 8 תווים."
     users = load_json(USERS_FILE, {})
     if u in users:
-        return "guest", "👤 מצב אורח", "<div class='telemetry-box' style='color:#ff5252;'>שם המשתמש כבר קיים במערכת.</div>"
+        return None, "שם המשתמש כבר תפוס."
     if any(ud.get("email", "").lower() == e for ud in users.values()):
-        return "guest", "👤 מצב אורח", "<div class='telemetry-box' style='color:#ff5252;'>כתובת הדוא\"ל כבר רשומה במערכת.</div>"
+        return None, "כתובת הדוא\"ל כבר רשומה."
+    now = time.strftime("%d/%m/%Y %H:%M")
     users[u] = {
         "username": u,
         "password": hash_password(p),
         "email": e,
         "role": "user",
-        "created_at": time.strftime("%d/%m/%Y %H:%M"),
+        "status": status,
+        "created_at": now,
         "creations_count": 0,
-        "last_login": time.strftime("%d/%m/%Y %H:%M")
+        "downloads": 0,
+        "last_login": "",
     }
     save_json(USERS_FILE, users)
-    log_event(f"הרשמת משתמש חדש: {u} ({e})")
-    badge = f"🟢 מחובר/ת: {u} (משתמש רשום) — שמירה אוטומטית בגלריה פעילה"
-    return u, badge, f"<div class='telemetry-box' style='color:#4caf50;'>נרשמת והתחברת בהצלחה בתור <b>{esc(u)}</b>! כל יצירה שלך תישמר בגלריה ל-7 ימים.</div>"
+    log_event(f"הרשמת משתמש חדש: {u} ({'ממתין לאישור' if status == 'pending' else 'פעיל'})")
+    return u, None
+
+
+def handle_register(username, email, password):
+    """הרשמה מהממשק הישן: החשבון נוצר וממתין לאישור המנהלת."""
+    u, err = register_user(username, email, password)
+    if err:
+        return "guest", "👤 מצב אורח", f"<div class='telemetry-box' style='color:#ff5252;'>{esc(err)}</div>"
+    return "guest", "👤 מצב אורח", f"<div class='telemetry-box' style='color:#4caf50;'>נרשמת בתור <b>{esc(u)}</b>. אפשר יהיה להתחבר אחרי שמנהלת האתר תאשר את החשבון.</div>"
 
 
 def handle_guest_mode():

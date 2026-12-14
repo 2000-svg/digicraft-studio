@@ -42,8 +42,16 @@ def test_reset_code_never_shown_and_expires(app):
 
 
 def test_html_is_escaped(app):
-    app.handle_register("<b>x</b>", "x@y.z", "12345678")
-    assert "&lt;b&gt;x" in app.get_admin_dashboard("mai")
+    # שם עם HTML כבר לא עובר את ההרשמה, אבל גם אם הוא בקובץ ישן הוא מוצג כטקסט
+    assert app.register_user("<b>x</b>", "x@y.z", "12345678")[0] is None
+    users = json.load(open(app.USERS_FILE, encoding="utf-8"))
+    users["<b>x</b>"] = {"username": "<b>x</b>", "password": app.hash_password("12345678"), "role": "user"}
+    app.save_json(app.USERS_FILE, users)
+    try:
+        assert "&lt;b&gt;x" in app.get_admin_dashboard("mai")
+    finally:
+        users.pop("<b>x</b>")
+        app.save_json(app.USERS_FILE, users)
 
 
 def test_env_password_creates_missing_admin(app):

@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}ניהול · DigiCraft Studio{% endblock %}
+{% block body %}
+<h1>ניהול משתמשים</h1>
+{% if msg %}<p class="note">{{ msg }}</p>{% endif %}
+
+<div class="totals">
+  <div class="card"><b>{{ totals.users }}</b><span>חשבונות פעילים</span></div>
+  <div class="card{% if totals.pending %} hot{% endif %}"><b>{{ totals.pending }}</b><span>ממתינים לאישור</span></div>
+  <div class="card"><b>{{ totals.logins }}</b><span>כניסות</span></div>
+  <div class="card"><b>{{ totals.generations }}</b><span>יצירות</span></div>
+  <div class="card"><b>{{ totals.downloads }}</b><span>הורדות</span></div>
+</div>
+
+<section class="card admin-block">
+  <h2>משתמשים</h2>
+  <div class="table-wrap">
+  <table class="users">
+    <thead><tr><th>שם</th><th>דוא"ל</th><th>מצב</th><th>נרשם/ה</th><th>כניסה אחרונה</th><th>יצירות</th><th>הורדות</th><th></th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr class="st-{{ r.status }}">
+        <td><b>{{ r.name }}</b></td>
+        <td dir="ltr">{{ r.email }}</td>
+        <td>{% if r.admin %}מנהלת{% elif r.status == "pending" %}<span class="tag pending">ממתין/ה</span>{% elif r.status == "blocked" %}<span class="tag blocked">חסום/ה</span>{% else %}<span class="tag ok">פעיל/ה</span>{% endif %}</td>
+        <td>{{ r.created }}</td>
+        <td>{{ r.last_login or "עוד לא" }}</td>
+        <td>{{ r.creations }}</td>
+        <td>{{ r.downloads }}</td>
+        <td class="actions">
+          {% if not r.admin %}
+          <form method="post" action="/admin/user">
+            <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="name" value="{{ r.name }}">
+            {% if r.status == "pending" %}<button class="dl small" name="action" value="approve">אישור</button>{% endif %}
+            {% if r.status == "active" %}<button class="dl small quiet" name="action" value="block">חסימה</button>{% endif %}
+            {% if r.status == "blocked" %}<button class="dl small" name="action" value="unblock">החזרה</button>{% endif %}
+            <button class="dl small quiet" name="action" value="delete" onclick="return confirm('למחוק את החשבון {{ r.name }}? אי אפשר לבטל.')">מחיקה</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card admin-block">
+  <h2>הרשמה של משתמשים חדשים</h2>
+  <form method="post" action="/admin/signup" class="modes">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% for key, label in modes.items() %}
+      <label class="check"><input type="radio" name="mode" value="{{ key }}" {% if key == mode %}checked{% endif %}> {{ label }}</label>
+    {% endfor %}
+    <button class="primary">שמירה</button>
+  </form>
+</section>
+
+{% if events %}
+<section class="card admin-block">
+  <h2>פעילות אחרונה</h2>
+  <ul class="events">{% for e in events %}<li><span class="muted small">{{ e.time }}</span> {{ e.event }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% endblock %}
