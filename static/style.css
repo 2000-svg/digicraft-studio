@@ -124,3 +124,14 @@ summary{cursor:pointer;font-weight:600;color:var(--muted)}
 .job p{margin:0}
 .spinner{width:40px;height:40px;border-radius:50%;border:4px solid var(--soft);border-top-color:var(--accent);animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+
+/* סכמות מילים */
+.wg textarea{font:inherit;font-weight:400;padding:10px 12px;border:1px solid var(--soft);border-radius:8px;background:var(--bg);color:var(--ink);width:100%;resize:vertical;min-height:84px}
+.wg textarea:focus{outline:2px solid var(--accent);outline-offset:1px}
+.wg-stage{display:flex;flex-direction:column;gap:12px;align-items:stretch}
+.wg-paper{background:#fff;border:1px solid var(--soft);border-radius:8px;overflow:auto;max-height:70vh;min-height:120px;display:flex;align-items:center;justify-content:center;padding:10px}
+.wg-paper svg{display:block;width:100%;height:auto;max-height:66vh}
+.wg-paper .placeholder{background:none;margin:0;max-height:300px}
+.wg-ascii{background:#fff;border:1px solid var(--soft);border-radius:8px;padding:10px;margin:0;overflow:auto;max-height:50vh;text-align:left;font:12px/1.05 "Courier New",ui-monospace,monospace;unicode-bidi:bidi-override;direction:ltr;white-space:pre}
+#wg-copy{align-self:center}
+@media (max-width:760px){ .wg .result{order:-1} .wg-paper{max-height:45vh} }
