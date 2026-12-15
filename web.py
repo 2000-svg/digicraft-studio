@@ -7,6 +7,7 @@ DigiCraft Studio: הממשק החדש.
 """
 import hashlib
 import hmac
+import io
 import os
 import re
 import secrets
@@ -14,6 +15,7 @@ import shutil
 import tempfile
 import threading
 import time
+import zipfile
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
@@ -23,6 +25,7 @@ from fastapi.templating import Jinja2Templates
 
 import app as engines
 import embroidery
+import mailer
 import palette
 import print3d_prep
 import relief_brush
@@ -454,9 +457,12 @@ templates.env.globals.update(categories=CATEGORIES, simplify_levels=SIMPLIFY_LEV
 def _page(request, name, **ctx):
     ctx.setdefault("user", current_user(request))
     ctx["admin"] = is_admin(ctx["user"])
+    if ctx["user"]:
+        ctx.setdefault("csrf", csrf_token(ctx["user"]))
+        ctx["mail_ready"] = mailer.configured()
+        ctx["my_email"] = _users().get(ctx["user"], {}).get("email", "")
     if ctx["admin"]:
         ctx["pending_count"] = sum(1 for u in _users().values() if engines.user_status(u) == "pending")
-        ctx.setdefault("csrf", csrf_token(ctx["user"]))
     if name == "wordgrid.html":
         ctx.setdefault("word_tools", _tools_in("words"))
         ctx.setdefault("max_chars", wordgrid.MAX_CHARS)
@@ -585,13 +591,13 @@ def admin_page(request: Request, msg: str = ""):
         rows.append({"name": name, "email": ud.get("email", ""), "admin": ud.get("role") == "admin",
                      "status": engines.user_status(ud), "created": ud.get("created_at", ""),
                      "last_login": ud.get("last_login", ""), "creations": ud.get("creations_count", 0),
-                     "downloads": ud.get("downloads", 0)})
+                     "downloads": ud.get("downloads", 0), "emails": ud.get("emails", 0)})
     order = {"pending": 0, "active": 1, "blocked": 2}
     rows.sort(key=lambda r: (not r["admin"], order.get(r["status"], 3), r["name"]))
     totals = {"users": sum(1 for r in rows if r["status"] == "active"),
               "pending": sum(1 for r in rows if r["status"] == "pending"),
               "logins": stats.get("total_logins", 0), "generations": stats.get("total_generations", 0),
-              "downloads": stats.get("total_downloads", 0)}
+              "downloads": stats.get("total_downloads", 0), "emails": stats.get("total_emails", 0)}
     events = [e for e in stats.get("recent_events", []) if isinstance(e, dict)][:15]
     return _page(request, "admin.html", rows=rows, totals=totals, events=events, mode=signup_mode(),
                  modes=SIGNUP_MODES, msg=msg)
@@ -1391,6 +1397,101 @@ def get_file(request: Request, name: str, download: int = 0):
         # קובץ SVG יכול להכיל סקריפט; מגישים אותו "בארגז חול" כדי שלא ירוץ באתר
         resp.headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
     return resp
+
+
+# ------------------------------------------------------------------
+# שליחת תוצרים במייל
+# ------------------------------------------------------------------
+MAIL_DAILY_LIMIT = 20          # מיילים למשתמש/ת ביום
+MAIL_MAX_FILES = 20
+MAIL_MAX_BYTES = 14 * 1024 * 1024   # Brevo מגביל ל-20MB כולל קידוד; משאירים מרווח
+MAIL_LOCK = threading.Lock()
+
+
+def _mail_body(user, title, names):
+    esc = engines.esc
+    items = "".join(f"<li>{esc(n)}</li>" for n in names)
+    html = (f'<div dir="rtl" style="font-family:Arial,sans-serif;color:#321E2A;font-size:15px;line-height:1.6">'
+            f'<p>שלום {esc(user)},</p><p>מצורפים הקבצים של <b>{esc(title)}</b> מ-DigiCraft Studio, '
+            f'בתוך קובץ ZIP אחד:</p><ul>{items}</ul>'
+            f'<p style="color:#A1716E;font-size:13px">המייל נשלח כי ביקשת אותו באתר. אפשר פשוט להתעלם ממנו אם לא.</p></div>')
+    text = f"שלום {user},\nמצורפים הקבצים של {title} מ-DigiCraft Studio, בתוך קובץ ZIP אחד:\n" + "\n".join(f"- {n}" for n in names)
+    return text, html
+
+
+def _zip_name(title):
+    clean = re.sub(r"[^\w\u0590-\u05FF-]+", "-", title or "").strip("-")[:40]
+    return f"digicraft-{clean or 'files'}-{time.strftime('%Y%m%d-%H%M')}.zip"
+
+
+@api.post("/email")
+def email_files(request: Request, f: list[str] = Form([]), title: str = Form(""),
+                email: str = Form(""), csrf: str = Form("")):
+    """שולח את קבצי התוצאה אל כתובת המייל של המשתמש/ת המחובר/ת (ולא לכתובת אחרת)."""
+    user = current_user(request)
+    if user is None:
+        return JSONResponse({"error": "צריך להתחבר מחדש."}, status_code=401)
+    if not hmac.compare_digest(csrf, csrf_token(user)):
+        return JSONResponse({"error": "הדף ישן. רענני אותו ונסי שוב."}, status_code=400)
+    if not mailer.configured():
+        return JSONResponse({"error": "שליחה במייל עוד לא הוגדרה בשרת."}, status_code=503)
+    names = []
+    for n in f[:MAIL_MAX_FILES]:
+        safe = os.path.basename(n)
+        if safe != n or safe in names:
+            continue
+        if not os.path.isfile(os.path.join(engines.HISTORY_DIR, safe)) or not _may_open(user, safe):
+            return JSONResponse({"error": "אחד הקבצים כבר לא קיים. אולי הוא נמחק מהגלריה."}, status_code=404)
+        names.append(safe)
+    if not names:
+        return JSONResponse({"error": "אין קבצים לשלוח."}, status_code=400)
+    title = (title or "").strip()[:60] or "יצירה"
+    email = (email or "").strip().lower()
+    with MAIL_LOCK:
+        users = _users()
+        ud = users.get(user, {})
+        if email and email != ud.get("email", "").lower():
+            # עדכון כתובת המייל של החשבון (רק לעצמך)
+            if not engines.EMAIL_RE.fullmatch(email) or len(email) > 120:
+                return JSONResponse({"error": "כתובת המייל לא תקינה."}, status_code=400)
+            if any(n != user and u.get("email", "").lower() == email for n, u in users.items()):
+                return JSONResponse({"error": "הכתובת הזאת כבר רשומה בחשבון אחר."}, status_code=400)
+            ud["email"] = email
+            engines.log_event(f"{user} עדכן/ה כתובת מייל")
+        to = ud.get("email", "").strip()
+        if not engines.EMAIL_RE.fullmatch(to or ""):
+            return JSONResponse({"error": "חסרה כתובת מייל בחשבון. כתבי אותה ונסי שוב.", "need_email": True}, status_code=400)
+        today = time.strftime("%Y-%m-%d")
+        if ud.get("mail_day") != today:
+            ud["mail_day"], ud["mail_today"] = today, 0
+        if ud["mail_today"] >= MAIL_DAILY_LIMIT and not is_admin(user):
+            return JSONResponse({"error": f"אפשר לשלוח עד {MAIL_DAILY_LIMIT} מיילים ביום. אפשר עדיין להוריד את הקבצים."}, status_code=429)
+        engines.save_json(engines.USERS_FILE, users)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for n in names:
+            z.write(os.path.join(engines.HISTORY_DIR, n), n)
+    data = buf.getvalue()
+    if len(data) > MAIL_MAX_BYTES:
+        return JSONResponse({"error": f"הקבצים גדולים מדי למייל ({len(data) / 1e6:.0f}MB, אפשר עד {MAIL_MAX_BYTES // 1_000_000}MB). אפשר להוריד אותם ישירות."}, status_code=413)
+    text, html = _mail_body(user, title, names)
+    try:
+        mailer.send(to, f"DigiCraft Studio · {title}", text, html, [(_zip_name(title), data, "application/zip")])
+    except mailer.MailError as e:
+        return JSONResponse({"error": str(e)}, status_code=502)
+    with MAIL_LOCK:
+        users = _users()
+        if user in users:
+            u = users[user]
+            if u.get("mail_day") != time.strftime("%Y-%m-%d"):
+                u["mail_day"], u["mail_today"] = time.strftime("%Y-%m-%d"), 0
+            u["mail_today"] = u.get("mail_today", 0) + 1
+            u["emails"] = u.get("emails", 0) + 1
+            engines.save_json(engines.USERS_FILE, users)
+        stats = engines.load_json(engines.STATS_FILE, {})
+        stats["total_emails"] = stats.get("total_emails", 0) + 1
+        engines.save_json(engines.STATS_FILE, stats)
+    return JSONResponse({"ok": True, "to": to})
 
 
 @api.get("/gallery", response_class=HTMLResponse)

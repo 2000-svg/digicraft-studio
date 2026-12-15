@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_controls.html" import control with context %}
 {% block title %}{{ tool.title }} · DigiCraft Studio{% endblock %}
+{% from "_email.html" import email_box with context %}
 {% block body %}
 <a class="back" href="/room/{{ tool.category }}">→ חזרה לחדר</a>
 <h1>{{ tool.title }}</h1>
@@ -29,6 +30,7 @@
       <div class="downloads">
         {% for d in result.downloads %}<a class="dl" href="/files/{{ d.name }}?download=1">הורדת {{ d.kind }}</a>{% endfor %}
       </div>
+      {{ email_box(result.downloads | map(attribute="name") | list, tool.title) }}
       {% if result.notes %}<ul class="notes">{% for n in result.notes %}<li>{{ n }}</li>{% endfor %}</ul>{% endif %}
       <p class="muted small">נשמר בגלריה · {{ result.seconds }} שניות</p>
     {% endif %}
