@@ -16,10 +16,12 @@
     n: 0, W: 1080, H: 1920,
     light: "#F9F4F1", useImage: false,
     playing: true, t: 0, last: 0,
-    toggles: { links: true, marks: true, trails: false },
+    toggles: { links: true, marks: true, trails: false, sway: true },
+    view: { yaw: 0, pitch: 0, zoom: 1 },   // הזווית שגוררים בעכבר
     rnd: null, trackers: [],
     recording: false,
   };
+  const ZD = 260;                                  // כמה עמוק הענן (בפיקסלים) כשהעומק במקסימום
   const val = (id) => parseFloat($(id).value);
   const radio = (k) => document.querySelector(`input[name=${k}]:checked`).value;
 
@@ -205,7 +207,7 @@
     const R = S.rnd;
     for (let i = 0; i < n; i++) {
       const r1 = R[i * 3], r2 = R[i * 3 + 1], r3 = R[i * 3 + 2];
-      let x = A.x[i], y = A.y[i], z = A.z[i] * 120 * depth, g = 0;
+      let x = A.x[i], y = A.y[i], z = A.z[i] * ZD * depth, g = 0;
       if (u >= 0) {
         // הצד שמול הרוח עף ראשון
         const s = clamp01(((A.x[i] - S.W / 2) * dx + (A.y[i] - S.H / 2) * dy) / span + 0.5);
@@ -225,7 +227,7 @@
           y += dy * dist + dx * (side + swirl);
           z += (r1 - 0.5) * 500 * depth * b;
         }
-        x += (B.x[i] - x) * g; y += (B.y[i] - y) * g; z += (B.z[i] * 120 * depth - z) * g;
+        x += (B.x[i] - x) * g; y += (B.y[i] - y) * g; z += (B.z[i] * ZD * depth - z) * g;
       } else {
         // התמונה "נושמת" קצת כשהיא עומדת
         x += Math.sin(t * 1.7 + r1 * 40) * 0.7; y += Math.cos(t * 1.3 + r2 * 40) * 0.7;
@@ -233,14 +235,16 @@
       px[i] = x; py[i] = y; pz[i] = z; pg[i] = g;
     }
     // מצלמה: סיבוב עדין סביב ציר אנכי, לפי העומק
-    const yaw = Math.sin(t * 0.45) * 0.35 * depth, pitch = Math.sin(t * 0.31) * 0.12 * depth;
+    const sway = S.toggles.sway ? 1 : 0;
+    const yaw = S.view.yaw + Math.sin(t * 0.45) * 0.35 * depth * sway;
+    const pitch = S.view.pitch + Math.sin(t * 0.31) * 0.12 * depth * sway;
     const cyw = Math.cos(yaw), syw = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
-    const f = S.W * 1.8, cx0 = S.W / 2, cy0 = S.H / 2;
+    const f = S.W * 1.8, cx0 = S.W / 2, cy0 = S.H / 2, zoom = S.view.zoom;
     for (let i = 0; i < n; i++) {
       const X = px[i] - cx0, Y = py[i] - cy0, Z = pz[i];
       const x1 = X * cyw + Z * syw, z1 = -X * syw + Z * cyw;
       const y1 = Y * cp - z1 * sp, z2 = Y * sp + z1 * cp;
-      const sc = f / (f + z2);
+      const sc = (f / Math.max(f + z2, f * 0.15)) * zoom;
       px[i] = cx0 + x1 * sc; py[i] = cy0 + y1 * sc; pz[i] = sc;
     }
     draw(A, B, u);
@@ -438,6 +442,29 @@
     S.playing = true; $("play").textContent = "עצירה";
   };
   $("record").onclick = startRecording;
+
+  // ---------- גרירה בעכבר / באצבע: מסובבים את הענן ורואים אותו מכל כיוון ----------
+  let drag = null;
+  cv.style.touchAction = "none"; cv.style.cursor = "grab";
+  cv.addEventListener("pointerdown", (e) => {
+    drag = { x: e.clientX, y: e.clientY, yaw: S.view.yaw, pitch: S.view.pitch };
+    cv.setPointerCapture(e.pointerId); cv.style.cursor = "grabbing";
+  });
+  cv.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const k = 3.2 / cv.getBoundingClientRect().width;      // גרירה לרוחב כל המסך = כמעט סיבוב שלם
+    S.view.yaw = drag.yaw + (e.clientX - drag.x) * k;
+    S.view.pitch = Math.max(-1.3, Math.min(1.3, drag.pitch - (e.clientY - drag.y) * k));
+  });
+  const end = () => { drag = null; cv.style.cursor = "grab"; };
+  cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
+  cv.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    S.view.zoom = Math.max(0.4, Math.min(3, S.view.zoom * Math.exp(-e.deltaY * 0.0012)));
+  }, { passive: false });
+  const resetView = () => { S.view.yaw = 0; S.view.pitch = 0; S.view.zoom = 1; };
+  cv.addEventListener("dblclick", resetView);
+  $("reset-view").onclick = resetView;
 
   const fontReady = document.fonts ? document.fonts.load("800 100px Heebo") : Promise.resolve();
   fontReady.catch(() => {}).finally(() => { resample(); requestAnimationFrame(loop); });
