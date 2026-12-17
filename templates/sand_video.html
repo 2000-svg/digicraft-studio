@@ -1,0 +1,115 @@
+{% extends "base.html" %}
+{% block title %}{{ tool.title }} · DigiCraft Studio{% endblock %}
+{% block head %}
+<style>
+.sv{display:grid;grid-template-columns:minmax(270px,340px) 1fr;gap:20px;align-items:start}
+.sv .panel>*{flex-shrink:0}
+.sv .panel{gap:12px;max-height:calc(100vh - 40px);overflow:auto;position:sticky;top:12px}
+.sv h2{font-size:16px;margin:4px 0 0;color:var(--muted)}
+.sv .seg span{padding:5px 11px}
+.thumbs{display:flex;gap:8px;flex-wrap:wrap}
+.thumbs figure{position:relative;margin:0;width:64px;height:64px;border-radius:8px;overflow:hidden;border:1px solid var(--soft);background:var(--bg)}
+.thumbs img{width:100%;height:100%;object-fit:cover}
+.thumbs button{position:absolute;top:2px;inset-inline-end:2px;width:22px;height:22px;border-radius:50%;border:0;background:#321E2Acc;color:#fff;cursor:pointer;font-size:13px;line-height:22px;padding:0}
+.thumbs figcaption{position:absolute;bottom:2px;inset-inline-start:4px;font:700 12px Assistant,sans-serif;color:#fff;text-shadow:0 0 3px #000}
+.swatches{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.swatches button{width:28px;height:28px;border-radius:50%;border:2px solid #fff;box-shadow:0 0 0 1px var(--soft);cursor:pointer;padding:0;font:700 10px Assistant,sans-serif}
+.swatches button[aria-pressed="true"]{box-shadow:0 0 0 2px var(--accent)}
+.swatches input[type=color]{width:34px;height:30px;padding:1px;border:1px solid var(--soft);border-radius:8px;background:var(--bg);cursor:pointer}
+.toggles{display:flex;gap:6px;flex-wrap:wrap}
+.toggles button{font:600 14px Assistant,sans-serif;background:var(--surface);color:var(--muted);border:1px solid var(--soft);border-radius:999px;padding:5px 12px;cursor:pointer}
+.toggles button[aria-pressed="true"]{color:var(--accent);border-color:var(--accent)}
+.stage{display:flex;flex-direction:column;gap:10px;align-items:center}
+.toolbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;justify-content:center}
+.btn{font:600 14px Assistant,sans-serif;background:var(--surface);color:var(--ink);border:1px solid var(--soft);border-radius:999px;padding:7px 16px;cursor:pointer;text-decoration:none}
+.btn:hover{border-color:var(--accent);color:var(--accent)}
+.btn:disabled{opacity:.4;pointer-events:none}
+.screen{border-radius:var(--radius);overflow:hidden;border:1px solid var(--soft);line-height:0;background:#141417}
+.screen canvas{display:block;max-width:100%;max-height:calc(100vh - 170px);width:auto;height:auto}
+.file-btn{position:relative;overflow:hidden;display:inline-block;text-align:center}
+.file-btn input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.rec{color:var(--accent)}
+#status{min-height:1.4em;text-align:center}
+@media (max-width:760px){
+  .sv{grid-template-columns:1fr}
+  .sv .panel{position:static;max-height:none;order:2}
+  .screen canvas{max-height:65vh}
+}
+</style>
+{% endblock %}
+{% macro rangef(id, label, lo, hi, step, v) %}
+  <label class="field">{{ label }}
+    <span class="range"><input type="range" id="{{ id }}" min="{{ lo }}" max="{{ hi }}" step="{{ step }}" value="{{ v }}" oninput="this.nextElementSibling.value=this.value"><output>{{ v }}</output></span>
+  </label>
+{% endmacro %}
+{% block body %}
+<a class="back" href="/room/{{ tool.category }}">→ חזרה לחדר</a>
+<h1>{{ tool.title }}</h1>
+<p class="muted">{{ tool.desc }}</p>
+<div class="sv">
+  <div class="card panel" id="controls">
+    <h2>תמונות (עד 4)</h2>
+    <span class="btn file-btn">הוספת תמונות<input type="file" id="files" accept="image/*" multiple></span>
+    <div class="thumbs" id="thumbs"></div>
+    <small class="muted" id="thumbs-hint">בינתיים רצות שתי תמונות לדוגמה. תמונה עם רקע נקי ונושא ברור עובדת הכי טוב.</small>
+
+    <h2>גודל הסרטון</h2>
+    <div class="seg" data-k="format">
+      <label><input type="radio" name="format" value="1080x1920" checked><span>רילס 9:16</span></label>
+      <label><input type="radio" name="format" value="1080x1350"><span>פוסט 4:5</span></label>
+      <label><input type="radio" name="format" value="1080x1080"><span>ריבוע</span></label>
+    </div>
+
+    <h2>נייר וחול</h2>
+    <div class="seg" data-k="paper">
+      <label><input type="radio" name="paper" value="black" checked><span>שחור</span></label>
+      <label><input type="radio" name="paper" value="white"><span>לבן</span></label>
+    </div>
+    <div class="swatches" id="swatches"></div>
+    {{ rangef("grains", "כמה גרגרים", 2000, 24000, 500, 9000) }}
+    {{ rangef("grain", "גודל גרגר", 1, 5, 0.5, 2) }}
+
+    <h2>תנועה</h2>
+    <div class="seg" data-k="travel">
+      <label><input type="radio" name="travel" value="swarm" checked><span>נחיל: עף ברוח</span></label>
+      <label><input type="radio" name="travel" value="melt"><span>נמס: זורם</span></label>
+    </div>
+    <label class="field">לאן החול עף
+      <select id="dir">
+        <option value="0">← שמאלה</option><option value="180">→ ימינה</option>
+        <option value="90">↑ למעלה</option><option value="270">↓ למטה</option>
+        <option value="45">↖ למעלה ושמאלה</option><option value="135">↗ למעלה וימינה</option>
+        <option value="225">↘ למטה וימינה</option><option value="315">↙ למטה ושמאלה</option>
+      </select></label>
+    {{ rangef("drift", "כמה רחוק הוא עף", 0, 1, 0.05, 0.6) }}
+    {{ rangef("splash", "כמה מהר הוא מתפוצץ", 0, 1, 0.05, 0.7) }}
+    {{ rangef("gather", "כמה מהר הוא מתאסף מחדש", 0, 1, 0.05, 0.35) }}
+    {{ rangef("depth", "עומק (תלת־ממד)", 0, 1, 0.05, 0.6) }}
+
+    <h2>ציור מעל החול</h2>
+    <div class="toggles" id="toggles">
+      <button type="button" data-k="links" aria-pressed="true">קווים</button>
+      <button type="button" data-k="marks" aria-pressed="true">סימוני מעקב</button>
+      <button type="button" data-k="trails" aria-pressed="false">שובל</button>
+    </div>
+
+    <h2>זמנים</h2>
+    {{ rangef("hold", "כמה שניות כל תמונה עומדת", 0.5, 5, 0.5, 1.5) }}
+    {{ rangef("trans", "כמה שניות המעבר", 1, 6, 0.5, 3) }}
+    <small class="muted" id="length"></small>
+  </div>
+
+  <section class="stage">
+    <div class="toolbar">
+      <button type="button" class="btn" id="play">עצירה</button>
+      <button type="button" class="btn" id="next">לתמונה הבאה</button>
+      <button type="button" class="btn rec" id="record">● הקלטת סרטון</button>
+      <a class="btn" id="download" hidden>הורדת הסרטון</a>
+    </div>
+    <p class="muted small" id="status"></p>
+    <div class="screen"><canvas id="cv" width="1080" height="1920" aria-label="תצוגת הסרטון"></canvas></div>
+    <p class="muted small">ההקלטה רצה בזמן אמת: להשאיר את הלשונית פתוחה ומולך עד שהיא נגמרת.</p>
+  </section>
+</div>
+<script src="/static/sand_video.js"></script>
+{% endblock %}
