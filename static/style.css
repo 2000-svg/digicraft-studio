@@ -180,3 +180,20 @@ button.dl{background:none;font:inherit;font-weight:700;cursor:pointer}
 .wg .wg-image-only{display:none;flex-direction:column;gap:14px}
 .wg form.is-image .wg-image-only{display:flex}
 .wg form.is-image .wg-text-only{display:none}
+
+/* שליחה למייל */
+.mailbox{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;margin:10px 0 0;font-size:14px}
+.mailbox input[type=email]{font:inherit;padding:7px 12px;border:1px solid var(--soft);border-radius:999px;background:var(--bg);min-width:0;width:220px;max-width:100%}
+.mailbox input[type=email]:focus{outline:2px solid var(--accent);outline-offset:1px}
+.mailbox .mail-to{color:var(--muted)}
+.mailbox .mail-to b{color:var(--ink);font-weight:600;direction:ltr;unicode-bidi:isolate}
+.mailbox .mail-msg{flex-basis:100%;text-align:center;color:var(--ink)}
+.mailbox .mail-msg:empty{display:none}
+.mailbox .mail-msg.bad{color:var(--accent)}
+.mailbox .mail-btn{background:transparent;font:inherit;font-weight:700;cursor:pointer}
+.mailbox .mail-btn:hover{background:var(--accent);color:#fff}
+.mailbox .mail-btn[disabled]{opacity:.6;cursor:wait}
+.mailbox.small{justify-content:flex-start;margin:0;display:inline-flex}
+.mailbox.small .mail-msg{text-align:start}
+.mailbox.small input[type=email]{width:180px;padding:3px 10px;font-size:13px}
+.mailbox[hidden],.mailbox [hidden]{display:none}

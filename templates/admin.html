@@ -10,13 +10,14 @@
   <div class="card"><b>{{ totals.logins }}</b><span>כניסות</span></div>
   <div class="card"><b>{{ totals.generations }}</b><span>יצירות</span></div>
   <div class="card"><b>{{ totals.downloads }}</b><span>הורדות</span></div>
+  <div class="card"><b>{{ totals.emails }}</b><span>מיילים</span></div>
 </div>
 
 <section class="card admin-block">
   <h2>משתמשים</h2>
   <div class="table-wrap">
   <table class="users">
-    <thead><tr><th>שם</th><th>דוא"ל</th><th>מצב</th><th>נרשם/ה</th><th>כניסה אחרונה</th><th>יצירות</th><th>הורדות</th><th></th></tr></thead>
+    <thead><tr><th>שם</th><th>דוא"ל</th><th>מצב</th><th>נרשם/ה</th><th>כניסה אחרונה</th><th>יצירות</th><th>הורדות</th><th>מיילים</th><th></th></tr></thead>
     <tbody>
     {% for r in rows %}
       <tr class="st-{{ r.status }}">
@@ -27,6 +28,7 @@
         <td>{{ r.last_login or "עוד לא" }}</td>
         <td>{{ r.creations }}</td>
         <td>{{ r.downloads }}</td>
+        <td>{{ r.emails }}</td>
         <td class="actions">
           {% if not r.admin %}
           <form method="post" action="/admin/user">

@@ -7,6 +7,7 @@ DigiCraft Studio: הממשק החדש.
 """
 import hashlib
 import hmac
+import io
 import os
 import re
 import secrets
@@ -14,6 +15,7 @@ import shutil
 import tempfile
 import threading
 import time
+import zipfile
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
@@ -23,9 +25,11 @@ from fastapi.templating import Jinja2Templates
 
 import app as engines
 import embroidery
+import mailer
 import palette
 import print3d_prep
 import relief_brush
+import sand
 import simplify
 import flat_sketch
 import wordgrid
@@ -50,6 +54,7 @@ _ICON = {
     "graphics": '<path d="M12 3a9 9 0 1 0 0 18c1.2 0 1.7-.8 1.7-1.6 0-1.3-1-1.6-1-2.6 0-.9.7-1.5 1.6-1.5H17a4 4 0 0 0 4-4c0-4.6-4-8.3-9-8.3Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7" r="1"/><circle cx="14.5" cy="7" r="1"/>',
     "draw": '<path d="M18.4 2.6a2 2 0 0 1 2.9 2.9L12 14.8 9.2 12Z"/><path d="M9 12.2c-2.3-.4-4.2 1.4-4.4 3.6-.2 1.8-.9 3.2-2.6 4.2 3.6.9 7.4.1 8.6-2.6.6-1.4.3-3.3-1.6-5.2Z"/>',
     "words": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h2v2H7zM11 7h2v2h-2zM9 9h2v2H9zM7 11h2v2H7zM9 13h2v2H9zM11 15h2v2h-2zM15 7h2v10h-2z"/>',
+    "sand": '<circle cx="5" cy="12" r="1.6"/><circle cx="9" cy="7" r="1.3"/><circle cx="9" cy="17" r="1.3"/><circle cx="13" cy="12" r="1.1"/><circle cx="16.5" cy="8" r=".9"/><circle cx="17" cy="15.5" r=".8"/><circle cx="20.5" cy="11" r=".6"/><circle cx="21" cy="18" r=".5"/><path d="M5 12 9 7M5 12l4 5M9 7l4 5"/>',
     "helpers": '<path d="M14.5 6.5a4 4 0 0 0-5.3 5.3L3.5 17.5a1.4 1.4 0 0 0 2 2l5.7-5.7a4 4 0 0 0 5.3-5.3l-2.4 2.4-2-2 2.4-2.4Z"/>',
 }
 
@@ -67,6 +72,7 @@ CATEGORIES = [
     {"slug": "graphics", "title": "גרפיקה וניסויים", "machine": "", "desc": "אפקטים, קולאז' וטיפוגרפיה"},
     {"slug": "draw", "title": "סדנת ציור", "machine": "", "desc": "מציירים ביד על המסך ומקבלים קובץ למכונה"},
     {"slug": "words", "title": "סכמות מילים", "machine": "", "desc": "מילים ומספרים כמשבצות: צבעים וצורות, ASCII, רקמת צלב וכרטיס סריגה"},
+    {"slug": "sand", "title": "חדר חול", "machine": "", "desc": "תמונות שמתפרקות לנקודות ומתאספות מחדש: קבצים ללייזר ולהדפסה, וסרטון לאינסטגרם"},
     {"slug": "helpers", "title": "כלי עזר", "machine": "", "desc": "הכנת קבצים לפני שליחה למכונה או לתוכנה"},
 ]
 for _c in CATEGORIES:
@@ -103,6 +109,10 @@ RELIEF_BRUSH_SLUG = "relief-brush"
 WORD_SLUGS = {"colors": "words-colors", "ascii": "words-ascii", "cross": "words-cross", "knit": "words-knit"}
 TYPEWRITER_SLUG = "typewriter"
 FLAT_SLUG = "flat-sketch"
+SAND_DOTS_SLUG = "sand-dots"
+SAND_DRIFT_SLUG = "sand-drift"
+SAND_VIDEO_SLUG = "sand-video"
+SAND_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".svg"}
 SIMPLIFY_LEVELS = [{"value": k, "label": v} for k, v in simplify.LEVEL_LABELS.items()]
 
 # כמה הגדרות מוצגות מיד; השאר תחת "הגדרות מתקדמות"
@@ -335,7 +345,60 @@ def build_catalog():
         "sample": f"samples/{TYPEWRITER_SLUG}.jpg", "can_simplify": False,
         "button": "שמירה והורדה", "handler": "typewriter", "template": "typewriter.html",
     }
+    _add_sand_tools(tools, rng, choice)
     return tools
+
+
+def _add_sand_tools(tools, rng, choice):
+    """חדר חול: נקודות וקווים, פיזור חול, סרטון."""
+    chk = lambda name, label, v=False: {"name": name, "type": "checkbox", "label": label, "value": v}
+    img = {"file_field": {"name": "image", "type": "file", "label": "תמונה"}, "image_optional": False,
+           "accept": "image/*,.svg", "pick": "בחירת תמונה", "hint": "PNG, JPG או SVG, עד 15MB", "can_simplify": False,
+           "fn": None, "names": []}
+    dots = [rng("n_points", "כמה נקודות", 300, sand.MAX_POINTS, 100, 4000),
+            rng("width_mm", "רוחב העבודה (מ\"מ)", 20, 400, 1, 150),
+            choice("link_mode", "קווים בין הנקודות", list(sand.LINK_MODES.items()), "near"),
+            chk("make_stl", "גם קובץ STL להדפסה (כל נקודה הופכת לעמוד, גבוה יותר באזור כהה)", True),
+            choice("size_mode", "גודל הנקודות", list(sand.SIZE_MODES.items()), "dark"),
+            rng("dot_min", "קוטר נקודה קטנה (מ\"מ)", 0.1, 3, 0.05, 0.3),
+            rng("dot_max", "קוטר נקודה גדולה (מ\"מ)", 0.2, 6, 0.05, 1.2),
+            rng("line_mm", "עובי הקווים (מ\"מ)", 0.05, 1, 0.05, 0.15),
+            chk("invert", "הפוך: נקודות על הרקע במקום על הנושא (למשל לחריטה על חומר כהה)"),
+            rng("contrast", "ניגודיות", 0.5, 3, 0.1, 1),
+            rng("pin_max", "גובה עמוד מקסימלי מעל הלוח (מ\"מ)", 0.6, 10, 0.2, 3),
+            rng("base_mm", "עובי הלוח (מ\"מ)", 0.6, 5, 0.2, 1.2),
+            rng("seed", "גרסה (כל מספר נותן פיזור קצת אחר)", 1, 99, 1, 1)]
+    tools[SAND_DOTS_SLUG] = dict(img, **{
+        "slug": SAND_DOTS_SLUG, "category": "sand", "title": "נקודות וקווים",
+        "desc": "התמונה הופכת לענן נקודות, צפוף באזורים הכהים, עם קווים שמחברים שכנות. SVG ללייזר (נקודות וקווים בשכבות נפרדות) ו-STL להדפסה",
+        "fields": {f["name"]: f for f in dots}, "basic": dots[:4], "advanced": dots[4:],
+        "sample": f"samples/{SAND_DOTS_SLUG}.jpg", "button": "יצירת נקודות", "handler": "sand_dots"})
+
+    dirs = [("0", "← שמאלה"), ("180", "→ ימינה"), ("90", "↑ למעלה"), ("270", "↓ למטה"),
+            ("45", "↖ למעלה ושמאלה"), ("135", "↗ למעלה וימינה"), ("225", "↘ למטה וימינה"), ("315", "↙ למטה ושמאלה")]
+    dr = [choice("paper", "נייר", [("white", "לבן (נקודות כהות)"), ("black", "שחור (נקודות בהירות)")], "black"),
+          choice("color_mode", "צבע החול", list(sand.COLOR_MODES.items()), "image"),
+          choice("direction", "לאן החול עף", dirs, "0"),
+          rng("position", "איפה הקו (מהצד שנשאר שלם עד הצד שעף)", -0.9, 0.9, 0.05, 0),
+          rng("strength", "כמה רחוק החול עף", 0.1, 1.5, 0.05, 0.6),
+          rng("scatter", "כמה הוא מתפזר לצדדים", 0, 1.5, 0.05, 0.5),
+          rng("fade", "כמה ממנו נעלם בדרך", 0, 1, 0.05, 0.6),
+          rng("n_points", "כמה גרגרים", 1000, sand.MAX_POINTS, 100, 9000),
+          rng("dot_mm", "גודל גרגר (מ\"מ)", 0.1, 3, 0.05, 0.7),
+          rng("width_mm", "רוחב העבודה (מ\"מ)", 20, 600, 1, 200),
+          rng("seed", "גרסה (כל מספר נותן פיזור קצת אחר)", 1, 99, 1, 1)]
+    tools[SAND_DRIFT_SLUG] = dict(img, **{
+        "slug": SAND_DRIFT_SLUG, "category": "sand", "title": "פיזור חול",
+        "desc": "צד אחד של התמונה נושב ומתפרק לחול, כמו רגע קפוא. SVG ו-PNG לחריטה, להדפסה או לפוסט",
+        "fields": {f["name"]: f for f in dr}, "basic": dr[:5], "advanced": dr[5:],
+        "sample": f"samples/{SAND_DRIFT_SLUG}.jpg", "button": "פיזור", "handler": "sand_drift"})
+
+    tools[SAND_VIDEO_SLUG] = {
+        "slug": SAND_VIDEO_SLUG, "category": "sand", "title": "סרטון חול",
+        "desc": "עד 4 תמונות שמתפרקות לחול ומתאספות לתמונה הבאה. מקליטים סרטון קצר לרילס, הכול בתוך הדפדפן",
+        "fn": None, "names": [], "fields": {}, "file_field": None, "image_optional": True,
+        "basic": [], "advanced": [], "sample": f"samples/{SAND_VIDEO_SLUG}.jpg", "can_simplify": False,
+        "handler": "sand_video", "template": "sand_video.html"}
 
 def _word_fields(kind):
     """שדות הכלים בחדר סכמות מילים. הגופן והרווחים משותפים לכולם."""
@@ -483,9 +546,12 @@ templates.env.globals.update(categories=CATEGORIES, simplify_levels=SIMPLIFY_LEV
 def _page(request, name, **ctx):
     ctx.setdefault("user", current_user(request))
     ctx["admin"] = is_admin(ctx["user"])
+    if ctx["user"]:
+        ctx.setdefault("csrf", csrf_token(ctx["user"]))
+        ctx["mail_ready"] = mailer.configured()
+        ctx["my_email"] = _users().get(ctx["user"], {}).get("email", "")
     if ctx["admin"]:
         ctx["pending_count"] = sum(1 for u in _users().values() if engines.user_status(u) == "pending")
-        ctx.setdefault("csrf", csrf_token(ctx["user"]))
     if name == "wordgrid.html":
         ctx.setdefault("word_tools", _tools_in("words"))
         ctx.setdefault("max_chars", wordgrid.MAX_CHARS)
@@ -614,13 +680,13 @@ def admin_page(request: Request, msg: str = ""):
         rows.append({"name": name, "email": ud.get("email", ""), "admin": ud.get("role") == "admin",
                      "status": engines.user_status(ud), "created": ud.get("created_at", ""),
                      "last_login": ud.get("last_login", ""), "creations": ud.get("creations_count", 0),
-                     "downloads": ud.get("downloads", 0)})
+                     "downloads": ud.get("downloads", 0), "emails": ud.get("emails", 0)})
     order = {"pending": 0, "active": 1, "blocked": 2}
     rows.sort(key=lambda r: (not r["admin"], order.get(r["status"], 3), r["name"]))
     totals = {"users": sum(1 for r in rows if r["status"] == "active"),
               "pending": sum(1 for r in rows if r["status"] == "pending"),
               "logins": stats.get("total_logins", 0), "generations": stats.get("total_generations", 0),
-              "downloads": stats.get("total_downloads", 0)}
+              "downloads": stats.get("total_downloads", 0), "emails": stats.get("total_emails", 0)}
     events = [e for e in stats.get("recent_events", []) if isinstance(e, dict)][:15]
     return _page(request, "admin.html", rows=rows, totals=totals, events=events, mode=signup_mode(),
                  modes=SIGNUP_MODES, msg=msg)
@@ -1172,6 +1238,100 @@ async def _run_palette(request, tool, upload, form):
     return _page(request, "tool.html", tool=tool, values=values, result=result, error=None)
 
 
+async def _sand_image(upload):
+    """מחזיר (PIL.Image, None) או (None, הודעת שגיאה)."""
+    from PIL import Image
+    tmpdir = tempfile.mkdtemp(prefix="dc_sand_")
+    try:
+        path, err = await _save_upload(upload, SAND_IMAGE_EXT, tmpdir)
+        if err:
+            return None, err
+        try:
+            if path.endswith(".svg"):
+                with open(path, encoding="utf-8-sig", errors="replace") as fh:
+                    img = _svg_to_pil(fh.read())
+                if img is None:
+                    raise ValueError("svg")
+            else:
+                img = Image.open(path)
+                img.load()
+            return img, None
+        except Exception:
+            return None, "לא הצלחתי לקרוא את התמונה. נסי PNG או JPG אחר."
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+async def _run_sand(request, tool, upload, form):
+    values = {name: _coerce(f, form.get(name)) for name, f in tool["fields"].items()}
+
+    def fail(msg):
+        return _page(request, "tool.html", tool=tool, values=values, result=None, error=msg)
+
+    started = time.time()
+    img, err = await _sand_image(upload)
+    if err:
+        return fail(err)
+    os.makedirs(engines.HISTORY_DIR, exist_ok=True)
+    stem = os.path.join(engines.HISTORY_DIR, f"{tool['slug'].replace('-', '_')}_{int(time.time() * 1000)}")
+    downloads, notes = [], []
+    try:
+        if tool["handler"] == "sand_dots":
+            r = sand.dots(img, n_points=values["n_points"], width_mm=values["width_mm"],
+                          dot_min_mm=values["dot_min"], dot_max_mm=values["dot_max"], size_mode=values["size_mode"],
+                          link_mode=values["link_mode"], invert=values["invert"], contrast=values["contrast"],
+                          seed=values["seed"])
+            both, only_dots, only_links = sand.dots_svgs(r, line_mm=values["line_mm"])
+            svg = both
+            files = [(f"{stem}.svg", both, "SVG (נקודות וקווים)"), (f"{stem}_dots.svg", only_dots, "SVG רק נקודות")]
+            if only_links:
+                files.append((f"{stem}_links.svg", only_links, "SVG רק קווים"))
+            notes.append(f"{len(r['xy']):,} נקודות ו-{len(r['links']):,} קווים · "
+                         f"\u2066{r['width']:.0f} × {r['height']:.0f}\u2069 מ\"מ")
+            if r["capped"]:
+                notes.append(f"הנקודות הגדולות הוקטנו ל-{r['capped']} מ\"מ כדי שלא ייגעו זו בזו. "
+                             "לנקודות גדולות יותר: פחות נקודות או רוחב גדול יותר.")
+            if only_links:
+                notes.append("ב-LightBurn הנקודות והקווים נפתחים בשתי שכבות (שני צבעים): "
+                             "נקודות במילוי (Fill) לחריטה, וקווים בקו (Line) לחריטה עדינה.")
+        else:
+            r = sand.drift(img, n_points=values["n_points"], width_mm=values["width_mm"],
+                           angle=float(values["direction"]), position=values["position"],
+                           strength=values["strength"], scatter=values["scatter"], fade=values["fade"],
+                           paper=values["paper"], color_mode=values["color_mode"], dot_mm=values["dot_mm"],
+                           seed=values["seed"])
+            svg = sand.drift_svg(r)
+            files = [(f"{stem}.svg", svg, "SVG")]
+            notes.append(f"{r['count']:,} גרגרים · \u2066{r['width']:.0f} × {r['height']:.0f}\u2069 מ\"מ")
+            if r["black"]:
+                notes.append("ב-SVG יש מלבן שחור מאחור (השכבה paper). לחריטה בלייזר מוחקים אותו ומשאירים רק את הגרגרים.")
+    except ValueError:
+        return fail("לא מצאתי בתמונה אזורים לפזר עליהם נקודות. נסי תמונה עם יותר ניגוד, או סמני \"הפוך\".")
+    for path, text, kind in files:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        downloads.append({"name": os.path.basename(path), "kind": kind})
+    png = _preview_svg(svg, f"{stem}.png")
+    if png:
+        downloads.append({"name": os.path.basename(png), "kind": "PNG"})
+    stl = None
+    if tool["handler"] == "sand_dots" and values["make_stl"]:
+        tris, st = sand.pins_mesh(r, base_mm=values["base_mm"], pin_max_mm=values["pin_max"],
+                                  pin_min_mm=min(0.6, values["pin_max"]))
+        stl = f"{stem}.stl"
+        with open(stl, "wb") as fh:
+            fh.write(sand.to_stl(tris))
+        downloads.append({"name": os.path.basename(stl), "kind": "STL"})
+        notes.append(f"STL: {st['pins']:,} עמודים על לוח \u2066{st['width']} × {st['depth']}\u2069 מ\"מ, "
+                     f"גובה עד {st['height']} מ\"מ. עמודים דקים מ-0.8 מ\"מ הוגדלו ל-0.8, כדי שהפיה (0.4) תוכל להדפיס אותם.")
+        if len(r["xy"]) > sand.MAX_STL_POINTS:
+            notes.append(f"ב-STL נשארו {sand.MAX_STL_POINTS:,} הנקודות הכהות ביותר, כדי שהקובץ לא יהיה כבד מדי.")
+    engines.save_to_history(current_user(request), tool["title"], svg_path=files[0][0], png_path=png, stl_path=stl)
+    result = {"png": os.path.basename(png) if png else None, "downloads": downloads, "simplified": [],
+              "notes": notes, "seconds": round(time.time() - started, 1)}
+    return _page(request, "tool.html", tool=tool, values=values, result=result, error=None)
+
+
 @api.post("/tool/relief-brush/export")
 async def relief_brush_export(request: Request, heights: UploadFile = File(...), png: UploadFile = File(...)):
     """מקבל מהדפדפן מפת גבהים ותמונה, ומחזיר קישורים ל-STL ול-PNG (ושומר בגלריה)."""
@@ -1385,8 +1545,10 @@ async def tool_run(request: Request, slug: str, image: UploadFile | None = File(
         return await _run_palette(request, tool, image, form)
     if tool.get("handler") == "flat_sketch":
         return await _run_flat_sketch(request, tool, image, form)
-    if tool.get("handler") == "relief_brush":
+    if tool.get("handler") in ("relief_brush", "sand_video"):
         return RedirectResponse(f"/tool/{slug}", status_code=303)
+    if tool.get("handler") in ("sand_dots", "sand_drift"):
+        return await _run_sand(request, tool, image, form)
     if tool.get("handler") == "wordgrid":
         return await _run_wordgrid(request, tool, form)
     if tool.get("handler") == "typewriter":
@@ -1496,6 +1658,101 @@ def get_file(request: Request, name: str, download: int = 0):
         # קובץ SVG יכול להכיל סקריפט; מגישים אותו "בארגז חול" כדי שלא ירוץ באתר
         resp.headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
     return resp
+
+
+# ------------------------------------------------------------------
+# שליחת תוצרים במייל
+# ------------------------------------------------------------------
+MAIL_DAILY_LIMIT = 20          # מיילים למשתמש/ת ביום
+MAIL_MAX_FILES = 20
+MAIL_MAX_BYTES = 14 * 1024 * 1024   # Brevo מגביל ל-20MB כולל קידוד; משאירים מרווח
+MAIL_LOCK = threading.Lock()
+
+
+def _mail_body(user, title, names):
+    esc = engines.esc
+    items = "".join(f"<li>{esc(n)}</li>" for n in names)
+    html = (f'<div dir="rtl" style="font-family:Arial,sans-serif;color:#321E2A;font-size:15px;line-height:1.6">'
+            f'<p>שלום {esc(user)},</p><p>מצורפים הקבצים של <b>{esc(title)}</b> מ-DigiCraft Studio, '
+            f'בתוך קובץ ZIP אחד:</p><ul>{items}</ul>'
+            f'<p style="color:#A1716E;font-size:13px">המייל נשלח כי ביקשת אותו באתר. אפשר פשוט להתעלם ממנו אם לא.</p></div>')
+    text = f"שלום {user},\nמצורפים הקבצים של {title} מ-DigiCraft Studio, בתוך קובץ ZIP אחד:\n" + "\n".join(f"- {n}" for n in names)
+    return text, html
+
+
+def _zip_name(title):
+    clean = re.sub(r"[^\w\u0590-\u05FF-]+", "-", title or "").strip("-")[:40]
+    return f"digicraft-{clean or 'files'}-{time.strftime('%Y%m%d-%H%M')}.zip"
+
+
+@api.post("/email")
+def email_files(request: Request, f: list[str] = Form([]), title: str = Form(""),
+                email: str = Form(""), csrf: str = Form("")):
+    """שולח את קבצי התוצאה אל כתובת המייל של המשתמש/ת המחובר/ת (ולא לכתובת אחרת)."""
+    user = current_user(request)
+    if user is None:
+        return JSONResponse({"error": "צריך להתחבר מחדש."}, status_code=401)
+    if not hmac.compare_digest(csrf, csrf_token(user)):
+        return JSONResponse({"error": "הדף ישן. רענני אותו ונסי שוב."}, status_code=400)
+    if not mailer.configured():
+        return JSONResponse({"error": "שליחה במייל עוד לא הוגדרה בשרת."}, status_code=503)
+    names = []
+    for n in f[:MAIL_MAX_FILES]:
+        safe = os.path.basename(n)
+        if safe != n or safe in names:
+            continue
+        if not os.path.isfile(os.path.join(engines.HISTORY_DIR, safe)) or not _may_open(user, safe):
+            return JSONResponse({"error": "אחד הקבצים כבר לא קיים. אולי הוא נמחק מהגלריה."}, status_code=404)
+        names.append(safe)
+    if not names:
+        return JSONResponse({"error": "אין קבצים לשלוח."}, status_code=400)
+    title = (title or "").strip()[:60] or "יצירה"
+    email = (email or "").strip().lower()
+    with MAIL_LOCK:
+        users = _users()
+        ud = users.get(user, {})
+        if email and email != ud.get("email", "").lower():
+            # עדכון כתובת המייל של החשבון (רק לעצמך)
+            if not engines.EMAIL_RE.fullmatch(email) or len(email) > 120:
+                return JSONResponse({"error": "כתובת המייל לא תקינה."}, status_code=400)
+            if any(n != user and u.get("email", "").lower() == email for n, u in users.items()):
+                return JSONResponse({"error": "הכתובת הזאת כבר רשומה בחשבון אחר."}, status_code=400)
+            ud["email"] = email
+            engines.log_event(f"{user} עדכן/ה כתובת מייל")
+        to = ud.get("email", "").strip()
+        if not engines.EMAIL_RE.fullmatch(to or ""):
+            return JSONResponse({"error": "חסרה כתובת מייל בחשבון. כתבי אותה ונסי שוב.", "need_email": True}, status_code=400)
+        today = time.strftime("%Y-%m-%d")
+        if ud.get("mail_day") != today:
+            ud["mail_day"], ud["mail_today"] = today, 0
+        if ud["mail_today"] >= MAIL_DAILY_LIMIT and not is_admin(user):
+            return JSONResponse({"error": f"אפשר לשלוח עד {MAIL_DAILY_LIMIT} מיילים ביום. אפשר עדיין להוריד את הקבצים."}, status_code=429)
+        engines.save_json(engines.USERS_FILE, users)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for n in names:
+            z.write(os.path.join(engines.HISTORY_DIR, n), n)
+    data = buf.getvalue()
+    if len(data) > MAIL_MAX_BYTES:
+        return JSONResponse({"error": f"הקבצים גדולים מדי למייל ({len(data) / 1e6:.0f}MB, אפשר עד {MAIL_MAX_BYTES // 1_000_000}MB). אפשר להוריד אותם ישירות."}, status_code=413)
+    text, html = _mail_body(user, title, names)
+    try:
+        mailer.send(to, f"DigiCraft Studio · {title}", text, html, [(_zip_name(title), data, "application/zip")])
+    except mailer.MailError as e:
+        return JSONResponse({"error": str(e)}, status_code=502)
+    with MAIL_LOCK:
+        users = _users()
+        if user in users:
+            u = users[user]
+            if u.get("mail_day") != time.strftime("%Y-%m-%d"):
+                u["mail_day"], u["mail_today"] = time.strftime("%Y-%m-%d"), 0
+            u["mail_today"] = u.get("mail_today", 0) + 1
+            u["emails"] = u.get("emails", 0) + 1
+            engines.save_json(engines.USERS_FILE, users)
+        stats = engines.load_json(engines.STATS_FILE, {})
+        stats["total_emails"] = stats.get("total_emails", 0) + 1
+        engines.save_json(engines.STATS_FILE, stats)
+    return JSONResponse({"ok": True, "to": to})
 
 
 @api.get("/gallery", response_class=HTMLResponse)

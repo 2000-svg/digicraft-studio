@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}הגלריה שלי · DigiCraft Studio{% endblock %}
+{% from "_email.html" import email_box with context %}
 {% block body %}
 <h1>הגלריה שלי</h1>
 <p class="muted">{% if days %}כל יצירה נשמרת כאן ל־{{ days }} ימים.{% else %}כל יצירה נשמרת כאן.{% endif %}</p>
@@ -10,6 +11,7 @@
     {% if it.png %}<a href="/files/{{ it.png }}"><img src="/files/{{ it.png }}" alt="" loading="lazy"></a>{% endif %}
     <figcaption><b>{{ it.title }}</b><span class="muted small">{{ it.date }}{% if it.owner %} · {{ it.owner }}{% endif %}</span>
       <span class="downloads">{% for f in it.files %}<a class="dl small" href="/files/{{ f.name }}?download=1">{{ f.kind }}</a>{% endfor %}</span>
+      {{ email_box(it.files | map(attribute="name") | list, it.title, small=True) }}
     </figcaption>
   </figure>
   {% endfor %}

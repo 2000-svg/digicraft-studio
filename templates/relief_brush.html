@@ -36,6 +36,7 @@
     <span class="range"><input type="range" name="{{ f.name }}" min="{{ f.min }}" max="{{ f.max }}" step="{{ f.step }}" value="{{ f.value }}" oninput="this.nextElementSibling.value=this.value"><output>{{ f.value }}</output></span>
   </label>
 {% endmacro %}
+{% from "_email.html" import email_box with context %}
 {% block body %}
 <a class="back" href="/room/{{ tool.category }}">→ חזרה לחדר</a>
 <h1>{{ tool.title }}</h1>
@@ -123,6 +124,7 @@
         <p class="muted small">נשמר בגלריה</p>
       </div>
     </form>
+    {{ email_box([], tool.title, id="relief-mail") }}
   </div>
 
   <section class="stage">

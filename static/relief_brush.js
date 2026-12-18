@@ -425,6 +425,15 @@
       if (!r.ok || j.error) throw new Error(j.error || "משהו השתבש.");
       $("stl-links").innerHTML =
         `<a class="dl" href="/files/${j.stl}?download=1">הורדת STL</a><a class="dl" href="/files/${j.png}?download=1">הורדת PNG</a>`;
+      const mail = $("relief-mail");
+      if (mail) {
+        mail.querySelectorAll("input[name=f]").forEach((i) => i.remove());
+        for (const n of [j.stl, j.png]) {
+          const i = document.createElement("input"); i.type = "hidden"; i.name = "f"; i.value = n; mail.prepend(i);
+        }
+        mail.querySelector(".mail-msg").textContent = "";
+        mail.hidden = false;
+      }
       $("stl-notes").innerHTML = j.notes.map((n) => `<li>${n.replace(/</g, "&lt;")}</li>`).join("");
       res.hidden = false;
     } catch (ex) {
