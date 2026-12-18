@@ -1,0 +1,16 @@
+{# כפתור "שליחה למייל": שולח את קבצי התוצאה אל כתובת המייל של החשבון #}
+{% macro email_box(files, title, small=False, id=None) %}
+{% if mail_ready and (files or id) %}
+<form class="mailbox{% if small %} small{% endif %}" data-mail{% if id %} id="{{ id }}" hidden{% endif %}>
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="title" value="{{ title }}">
+  {% for n in files %}<input type="hidden" name="f" value="{{ n }}">{% endfor %}
+  {% if not small %}
+  <span class="mail-to"{% if not my_email %} hidden{% endif %}>יישלח אל <b>{{ my_email }}</b> <button type="button" class="link" data-change>שינוי</button></span>
+  {% endif %}
+  <input type="email" name="email" placeholder="כתובת המייל שלך" maxlength="120" autocomplete="email" dir="ltr"{% if small or my_email %} hidden{% endif %}>
+  <button class="dl{% if small %} small{% endif %} mail-btn">{% if small %}למייל{% else %}שליחה למייל{% endif %}</button>
+  <span class="mail-msg small" role="status"></span>
+</form>
+{% endif %}
+{% endmacro %}
