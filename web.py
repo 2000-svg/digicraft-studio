@@ -31,6 +31,7 @@ import print3d_prep
 import relief_brush
 import sand
 import simplify
+import flat_sketch
 import wordgrid
 import typewriter
 
@@ -65,7 +66,7 @@ def _icon(slug):
 
 CATEGORIES = [
     {"slug": "print3d", "title": "הדפסת תלת־ממד", "machine": "Bambu A1", "desc": "קובצי STL מוכנים להדפסה"},
-    {"slug": "textile", "title": "סריגה ורקמה", "machine": "KH-840 · מכונות רקמה · Embrilliance", "desc": "דוגמאות לסריגה, קובצי רקמה וטקסטיל"},
+    {"slug": "textile", "title": "סריגה, רקמה ותפירה", "machine": "KH-840 · מכונות רקמה · Embrilliance", "desc": "דוגמאות לסריגה, קובצי רקמה, שרטוטים וגזרות"},
     {"slug": "laser", "title": "לייזר וחריטה", "machine": "AtomStack", "desc": "קווים וקטוריים לחריטה ולחיתוך"},
     {"slug": "print", "title": "דפוס ואריזה", "machine": "", "desc": "גזרות אריזה וסימני הדפסה"},
     {"slug": "graphics", "title": "גרפיקה וניסויים", "machine": "", "desc": "אפקטים, קולאז' וטיפוגרפיה"},
@@ -107,6 +108,7 @@ PALETTE_SLUG = "palette"
 RELIEF_BRUSH_SLUG = "relief-brush"
 WORD_SLUGS = {"colors": "words-colors", "ascii": "words-ascii", "cross": "words-cross", "knit": "words-knit"}
 TYPEWRITER_SLUG = "typewriter"
+FLAT_SLUG = "flat-sketch"
 SAND_DOTS_SLUG = "sand-dots"
 SAND_DRIFT_SLUG = "sand-drift"
 SAND_VIDEO_SLUG = "sand-video"
@@ -295,6 +297,33 @@ def build_catalog():
         "sample": f"samples/{PALETTE_SLUG}.jpg", "can_simplify": False,
         "accept": "image/*", "pick": "בחירת תמונה", "hint": "PNG או JPG, עד 15MB · או להקליד קודים למטה",
         "button": "יצירת פלטה", "handler": "palette",
+    }
+
+    # מצילום לשרטוט קווי (בהשראת croqi): קו מתאר וקווים פנימיים, בסיס לגזרות תפירה
+    fs = [{"name": "width_cm", "type": "text", "value": "",
+           "label": "הרוחב האמיתי של החפץ בס\"מ (לא חובה, אבל בלי זה הגודל לא אמיתי)"},
+          choice("symmetry", "סימטריה ימין־שמאל",
+                 [("none", "בלי: בדיוק כמו בצילום"), ("left", "לפי הצד השמאלי בתמונה"),
+                  ("right", "לפי הצד הימני בתמונה")], "none"),
+          choice("detail", "קווים פנימיים (תפרים, כיסים, צווארון)",
+                 [("none", "בלי: רק קו מתאר"), ("few", "מעט: רק הבולטים"), ("normal", "רגיל"),
+                  ("many", "הרבה")], "normal"),
+          rng("seam_mm", "תוספת תפר מסביב (מ\"מ, 0 = בלי; בתפירה מקובל 10 עד 15)", 0, 30, 1, 0),
+          {"name": "half", "type": "checkbox", "value": False,
+           "label": "חצי גזרה על קפל (חצי אחד וקו קפל באמצע, בלי תוספת תפר על הקפל)"},
+          choice("smooth", "החלקת הקו החיצוני",
+                 [("low", "מעט: שומר פינות חדות"), ("normal", "רגילה"), ("high", "הרבה: קווים רכים")], "normal")]
+    tools[FLAT_SLUG] = {
+        "slug": FLAT_SLUG, "category": "textile", "title": "מצילום לשרטוט קווי",
+        "desc": "מצלמים בגד או חפץ שמונח שטוח, ומקבלים שרטוט וקטורי נקי בגודל אמיתי: קו מתאר, תפרים ופרטים. "
+                "עם תוספת תפר וחצי גזרה על קפל, כבסיס לגזרות תפירה. SVG ו-DXF",
+        "fn": None, "names": [], "fields": {f["name"]: f for f in fs},
+        "file_field": {"name": "image", "type": "file", "label": "צילום"},
+        "image_optional": False, "basic": fs[:3], "advanced": fs[3:],
+        "sample": f"samples/{FLAT_SLUG}.jpg", "can_simplify": False,
+        "accept": "image/*", "pick": "בחירת צילום",
+        "hint": "צילום מלמעלה, על רקע חלק בצבע שונה מהחפץ · PNG או JPG, עד 15MB",
+        "button": "יצירת שרטוט", "handler": "flat_sketch",
     }
 
     _add_word_tools(tools)
@@ -1083,6 +1112,80 @@ async def _run_emb_convert(request, tool, upload, form):
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+FLAT_TIPS = [
+    "צילום טוב: מלמעלה בדיוק (לא בזווית), הבגד מיושר ושטוח, כל החפץ בתוך התמונה, ורקע חלק בצבע שונה ממנו (בגד כהה על סדין לבן, בגד בהיר על רצפה כהה).",
+    "צבעי הקבצים: שחור = קו מתאר (חיתוך), כחול = קווים פנימיים (חריטה או סימון), אדום = תוספת תפר, אפור מקווקו = קו אמצע או קפל. כל אחד בשכבה נפרדת ב-SVG וב-DXF.",
+    "להדפסה בגודל אמיתי: לפתוח את ה-SVG ב-Inkscape או Illustrator ולהדפיס ב-100% (לא \"התאמה לדף\"). ב-LightBurn: ייבוא של SVG או DXF שומר את המידות.",
+    "לרקמה: את ה-SVG אפשר להעלות לכלי \"קובץ רקמה מציור\" בחדר הזה, והקווים יהפכו לתפר ריצה.",
+]
+
+
+async def _run_flat_sketch(request, tool, upload, form):
+    values = {name: _coerce(f, form.get(name)) for name, f in tool["fields"].items()}
+
+    def fail(msg):
+        return _page(request, "tool.html", tool=tool, values=values, result=None, error=msg)
+
+    raw = str(values.get("width_cm") or "").strip().replace(",", ".")
+    width_cm = 0.0
+    if raw:
+        try:
+            width_cm = float(re.sub(r"[^0-9.]", "", raw) or "x")
+        except ValueError:
+            return fail("את הרוחב צריך לכתוב כמספר בס\"מ, למשל 52 או 48.5.")
+        if not 1 <= width_cm <= 300:
+            return fail("הרוחב צריך להיות בין 1 ל-300 ס\"מ.")
+    tmpdir = tempfile.mkdtemp(prefix="dc_flat_")
+    try:
+        path, err = await _save_upload(upload, {".png", ".jpg", ".jpeg", ".webp", ".bmp"}, tmpdir)
+        if err:
+            return fail(err)
+        started = time.time()
+        try:
+            out = flat_sketch.build(path, width_mm=width_cm * 10, symmetry=values["symmetry"],
+                                    detail=values["detail"], smooth=values["smooth"],
+                                    seam_mm=float(values["seam_mm"]), half=bool(values["half"]))
+        except ValueError:
+            return fail("לא הצלחתי להפריד את החפץ מהרקע. נסי צילום על רקע חלק בצבע שונה מהחפץ, מלמעלה, שהחפץ כולו בתוך התמונה.")
+        except Exception as ex:
+            import traceback
+            traceback.print_exc()
+            return fail(f"משהו השתבש. נסי צילום אחר. (פרט טכני: {type(ex).__name__}: {str(ex)[:120]})")
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    os.makedirs(engines.HISTORY_DIR, exist_ok=True)
+    stem = os.path.join(engines.HISTORY_DIR, f"flat_sketch_{int(time.time() * 1000)}")
+    svg_path, dxf_path = stem + ".svg", stem + ".dxf"
+    with open(svg_path, "w", encoding="utf-8") as fh:
+        fh.write(out["svg"])
+    with open(dxf_path, "w", encoding="ascii") as fh:
+        fh.write(out["dxf"])
+    png = _preview_svg(out["svg"], stem + ".png")
+    engines.save_to_history(current_user(request), "מצילום לשרטוט קווי", svg_path=svg_path, png_path=png)
+    downloads = [{"name": os.path.basename(svg_path), "kind": "SVG בשכבות"},
+                 {"name": os.path.basename(dxf_path), "kind": "DXF"}]
+    if png:
+        downloads.append({"name": os.path.basename(png), "kind": "PNG"})
+    if out["real_size"]:
+        size = f"גודל החפץ: {round(out['width'] / 10, 1):g} × {round(out['height'] / 10, 1):g} ס\"מ (הגובה חושב מהרוחב שכתבת)."
+    else:
+        size = (f"לא כתבת רוחב אמיתי, אז השרטוט יצא ברוחב {round(out['width'] / 10, 1):g} ס\"מ סתם. "
+                "לגזרה או לחיתוך: למדוד את החפץ בסרגל, לכתוב את הרוחב ולהריץ שוב.")
+    notes = [size, f"{out['lines']} קווים פנימיים."]
+    if out["half"]:
+        notes.append(f"חצי גזרה: רוחב החלק {round(out['piece_width'] / 10, 1):g} ס\"מ. מניחים את הקו המקווקו (FOLD) על קפל הבד וגוזרים את שתי השכבות יחד.")
+    elif out["symmetry"] != "none":
+        notes.append("השרטוט סימטרי: הצד שבחרת שוקף לצד השני סביב קו האמצע.")
+    if out["seam_mm"]:
+        notes.append(f"הקו האדום הוא קו הגזירה עם {out['seam_mm']:g} מ\"מ תוספת תפר, והקו השחור הוא קו התפירה.")
+    if not out["real_size"] and (out["seam_mm"] or out["half"]):
+        notes.append("שימי לב: תוספת התפר נמדדה לפי הגודל המשוער, ולא תהיה נכונה עד שתכתבי רוחב אמיתי.")
+    result = {"png": os.path.basename(png) if png else None, "downloads": downloads, "simplified": [],
+              "notes": notes + FLAT_TIPS, "seconds": round(time.time() - started, 1)}
+    return _page(request, "tool.html", tool=tool, values=values, result=result, error=None)
+
+
 async def _run_palette(request, tool, upload, form):
     values = {name: _coerce(f, form.get(name)) for name, f in tool["fields"].items()}
 
@@ -1440,6 +1543,8 @@ async def tool_run(request: Request, slug: str, image: UploadFile | None = File(
         return await _run_emb_convert(request, tool, image, form)
     if tool.get("handler") == "palette":
         return await _run_palette(request, tool, image, form)
+    if tool.get("handler") == "flat_sketch":
+        return await _run_flat_sketch(request, tool, image, form)
     if tool.get("handler") in ("relief_brush", "sand_video"):
         return RedirectResponse(f"/tool/{slug}", status_code=303)
     if tool.get("handler") in ("sand_dots", "sand_drift"):
