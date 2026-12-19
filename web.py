@@ -55,6 +55,7 @@ _ICON = {
     "draw": '<path d="M18.4 2.6a2 2 0 0 1 2.9 2.9L12 14.8 9.2 12Z"/><path d="M9 12.2c-2.3-.4-4.2 1.4-4.4 3.6-.2 1.8-.9 3.2-2.6 4.2 3.6.9 7.4.1 8.6-2.6.6-1.4.3-3.3-1.6-5.2Z"/>',
     "words": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h2v2H7zM11 7h2v2h-2zM9 9h2v2H9zM7 11h2v2H7zM9 13h2v2H9zM11 15h2v2h-2zM15 7h2v10h-2z"/>',
     "sand": '<circle cx="5" cy="12" r="1.6"/><circle cx="9" cy="7" r="1.3"/><circle cx="9" cy="17" r="1.3"/><circle cx="13" cy="12" r="1.1"/><circle cx="16.5" cy="8" r=".9"/><circle cx="17" cy="15.5" r=".8"/><circle cx="20.5" cy="11" r=".6"/><circle cx="21" cy="18" r=".5"/><path d="M5 12 9 7M5 12l4 5M9 7l4 5"/>',
+    "colors": '<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="9.5" y="4" width="5" height="16" rx="1.5"/><rect x="16" y="4" width="5" height="16" rx="1.5"/><path d="M3 9h5M9.5 13h5M16 16h5"/>',
     "helpers": '<path d="M14.5 6.5a4 4 0 0 0-5.3 5.3L3.5 17.5a1.4 1.4 0 0 0 2 2l5.7-5.7a4 4 0 0 0 5.3-5.3l-2.4 2.4-2-2 2.4-2.4Z"/>',
 }
 
@@ -73,6 +74,7 @@ CATEGORIES = [
     {"slug": "draw", "title": "סדנת ציור", "machine": "", "desc": "מציירים ביד על המסך ומקבלים קובץ למכונה"},
     {"slug": "words", "title": "סכמות מילים", "machine": "", "desc": "מילים ומספרים כמשבצות: צבעים וצורות, ASCII, רקמת צלב וכרטיס סריגה"},
     {"slug": "sand", "title": "חדר חול", "machine": "", "desc": "תמונות שמתפרקות לנקודות ומתאספות מחדש: קבצים ללייזר ולהדפסה, וסרטון לאינסטגרם"},
+    {"slug": "colors", "title": "פלטות צבעים", "machine": "", "desc": "בונים פלטה, בוחנים אותה על עיצובים, בודקים שהיא עובדת ושומרים לשימוש חוזר"},
     {"slug": "helpers", "title": "כלי עזר", "machine": "", "desc": "הכנת קבצים לפני שליחה למכונה או לתוכנה"},
 ]
 for _c in CATEGORIES:
@@ -112,6 +114,19 @@ FLAT_SLUG = "flat-sketch"
 SAND_DOTS_SLUG = "sand-dots"
 SAND_DRIFT_SLUG = "sand-drift"
 SAND_VIDEO_SLUG = "sand-video"
+# חדר פלטות צבעים: ארבעה כלים בדפדפן שחולקים פלטה אחת
+STUDIO_MODES = [
+    ("palette-build", "build", "בניית פלטה",
+     "בוחרים צבע אחד ומקבלים צבעים שמתאימים לו: משלים, שכנים, משולש, בהיר וכהה. נועלים מה שאהבת ומערבבים את השאר"),
+    ("palette-preview", "preview", "בחינה על עיצובים",
+     "רואים את הפלטה על פוסטר, דוגמת בד, סריגה, טלאי רקמה וחפץ מודפס, או צובעים מחדש תמונה או SVG שלך"),
+    ("palette-check", "check", "בדיקת פלטה",
+     "האם טקסט קריא על כל רקע, איך הפלטה נראית לעיוורי צבעים, והאם יש מספיק הבדל בין בהיר לכהה (חשוב לחריטה ולשחור־לבן)"),
+    ("palette-library", "library", "הפלטות שלי",
+     "כל הפלטות ששמרת, עם שם. פותחים, משנים ושומרים שוב"),
+]
+PALETTE_LIB_FILE = "palettes.json"
+PALETTE_LIB_MAX = 200
 SAND_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".svg"}
 SIMPLIFY_LEVELS = [{"value": k, "label": v} for k, v in simplify.LEVEL_LABELS.items()]
 
@@ -289,7 +304,7 @@ def build_catalog():
            choice("filament", "סוג הפילמנט להתאמה", [(t, t) for t in palette.FILAMENT_TYPES] + [("all", "כל הסוגים")],
                   "PLA Basic")]
     tools[PALETTE_SLUG] = {
-        "slug": PALETTE_SLUG, "category": "helpers", "title": "פלטת צבעים",
+        "slug": PALETTE_SLUG, "category": "colors", "title": "חוטים, פילמנט וקבצים",
         "desc": "מוציאה פלטה מתמונה או מקודי צבע. קובצי ASE, GPL ו-Procreate, וחוט DMC ופילמנט Bambu קרובים לכל צבע",
         "fn": None, "names": [], "fields": {f["name"]: f for f in pal},
         "file_field": {"name": "image", "type": "file", "label": "תמונה"},
@@ -346,6 +361,13 @@ def build_catalog():
         "button": "שמירה והורדה", "handler": "typewriter", "template": "typewriter.html",
     }
     _add_sand_tools(tools, rng, choice)
+    for slug, mode, title, desc in STUDIO_MODES:
+        tools[slug] = {
+            "slug": slug, "category": "colors", "title": title, "desc": desc, "mode": mode,
+            "fn": None, "names": [], "fields": {}, "file_field": None, "image_optional": True,
+            "basic": [], "advanced": [], "sample": f"samples/{slug}.jpg", "can_simplify": False,
+            "handler": "palette_studio", "template": "palette_studio.html"}
+    tools[PALETTE_SLUG] = tools.pop(PALETTE_SLUG)   # בחדר הפלטות: אחרי ארבעת הכלים
     return tools
 
 
@@ -758,13 +780,21 @@ def tool_page(request: Request, slug: str):
     tool = CATALOG.get(slug)
     if not tool:
         return _page(request, "404.html")
-    return _page(request, tool.get("template", "tool.html"), tool=tool, values={}, result=None, error=None,
+    values = {}
+    if tool.get("handler") == "palette":
+        # מגיעים מחדר הפלטות עם ?codes=: הקודים כבר בשדה
+        codes = palette.parse_codes(request.query_params.get("codes", ""))[:palette.MAX_COLORS]
+        if codes:
+            values["codes"] = " ".join(codes)
+    return _page(request, tool.get("template", "tool.html"), tool=tool, values=values, result=None, error=None,
                  **_extra_ctx(tool))
 
 
 def _extra_ctx(tool):
     if tool.get("handler") == "typewriter":
         return {"tw": typewriter.client_config()}
+    if tool.get("handler") == "palette_studio":
+        return {"studio_tools": [t for t in _tools_in("colors") if t.get("handler") == "palette_studio"]}
     return {}
 
 
@@ -1233,7 +1263,9 @@ async def _run_palette(request, tool, upload, form):
         notes.append("יצאו פחות צבעים ממה שביקשת, כי כמה גוונים היו כמעט זהים ואוחדו.")
     notes += ["\"כמעט זהה\" ו\"קרוב\" אומרים שבעין כמעט לא רואים הבדל. \"רחוק\" אומר שאין חוט או פילמנט באמת דומה, וכדאי לבחור ידנית.",
               "הצבעים על המסך הם קירוב. לפני עבודה חשובה, להשוות לכרטיס חוטים או לגליל אמיתי."]
-    result = {"png": os.path.basename(files["png"]), "downloads": downloads, "simplified": [],
+    codes = "-".join(r["hex"].lstrip("#") for r in rows)
+    links = [{"href": f"/tool/{m[0]}?codes={codes}", "label": m[2]} for m in STUDIO_MODES[:3]]
+    result = {"png": os.path.basename(files["png"]), "downloads": downloads, "simplified": [], "links": links,
               "notes": notes, "seconds": round(time.time() - started, 1)}
     return _page(request, "tool.html", tool=tool, values=values, result=result, error=None)
 
@@ -1330,6 +1362,92 @@ async def _run_sand(request, tool, upload, form):
     result = {"png": os.path.basename(png) if png else None, "downloads": downloads, "simplified": [],
               "notes": notes, "seconds": round(time.time() - started, 1)}
     return _page(request, "tool.html", tool=tool, values=values, result=result, error=None)
+
+
+# ------------------------------------------------------------------
+# ספריית פלטות: כל משתמשת והפלטות השמורות שלה
+# ------------------------------------------------------------------
+_HEX6 = re.compile(r"#[0-9A-F]{6}")
+
+
+def _lib_path():
+    return os.path.join(engines.DATA_DIR, PALETTE_LIB_FILE)
+
+
+def _lib_user(request, check_csrf=False):
+    user = current_user(request)
+    if user is None:
+        return None
+    if check_csrf and not hmac.compare_digest(request.headers.get("x-csrf", ""), csrf_token(user)):
+        return None
+    return user
+
+
+def _clean_palette(data):
+    name = re.sub(r"\s+", " ", str(data.get("name") or "")).strip()[:60] or "פלטה בלי שם"
+    colors = []
+    for c in data.get("colors") or []:
+        c = str(c).strip().upper()
+        if not c.startswith("#"):
+            c = "#" + c
+        if _HEX6.fullmatch(c) and c not in colors:
+            colors.append(c)
+    return name, colors[:palette.MAX_COLORS]
+
+
+@api.get("/api/palettes")
+def palettes_list(request: Request):
+    user = _lib_user(request)
+    if user is None:
+        return JSONResponse({"error": "צריך להתחבר מחדש."}, status_code=401)
+    return JSONResponse({"palettes": engines.load_json(_lib_path(), {}).get(user, [])})
+
+
+@api.post("/api/palettes")
+async def palettes_save(request: Request):
+    """שומר פלטה. אם יש id של פלטה קיימת, היא מתעדכנת במקום להיווצר חדשה."""
+    user = _lib_user(request, check_csrf=True)
+    if user is None:
+        return JSONResponse({"error": "צריך להתחבר מחדש (או לרענן את הדף)."}, status_code=401)
+    try:
+        data = await request.json()
+    except Exception:
+        data = None
+    if not isinstance(data, dict):
+        return JSONResponse({"error": "הבקשה לא תקינה."}, status_code=400)
+    name, colors = _clean_palette(data)
+    if not colors:
+        return JSONResponse({"error": "אין בפלטה אף צבע."}, status_code=400)
+    lib = engines.load_json(_lib_path(), {})
+    mine = lib.get(user, [])
+    pid = str(data.get("id") or "")
+    item = next((p for p in mine if p["id"] == pid), None)
+    if item is None:
+        if len(mine) >= PALETTE_LIB_MAX:
+            return JSONResponse({"error": f"אפשר לשמור עד {PALETTE_LIB_MAX} פלטות. מחקי כמה ישנות."}, status_code=400)
+        item = {"id": secrets.token_hex(6)}
+        mine.insert(0, item)
+    item.update(name=name, colors=colors, saved=time.strftime("%d/%m/%Y"))
+    lib[user] = mine
+    os.makedirs(engines.DATA_DIR, exist_ok=True)
+    engines.save_json(_lib_path(), lib)
+    return JSONResponse({"palette": item, "palettes": mine})
+
+
+@api.post("/api/palettes/delete")
+async def palettes_delete(request: Request):
+    user = _lib_user(request, check_csrf=True)
+    if user is None:
+        return JSONResponse({"error": "צריך להתחבר מחדש (או לרענן את הדף)."}, status_code=401)
+    try:
+        pid = str((await request.json()).get("id") or "")
+    except Exception:
+        pid = ""
+    lib = engines.load_json(_lib_path(), {})
+    mine = [p for p in lib.get(user, []) if p["id"] != pid]
+    lib[user] = mine
+    engines.save_json(_lib_path(), lib)
+    return JSONResponse({"palettes": mine})
 
 
 @api.post("/tool/relief-brush/export")
@@ -1545,7 +1663,7 @@ async def tool_run(request: Request, slug: str, image: UploadFile | None = File(
         return await _run_palette(request, tool, image, form)
     if tool.get("handler") == "flat_sketch":
         return await _run_flat_sketch(request, tool, image, form)
-    if tool.get("handler") in ("relief_brush", "sand_video"):
+    if tool.get("handler") in ("relief_brush", "sand_video", "palette_studio"):
         return RedirectResponse(f"/tool/{slug}", status_code=303)
     if tool.get("handler") in ("sand_dots", "sand_drift"):
         return await _run_sand(request, tool, image, form)

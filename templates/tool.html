@@ -51,6 +51,8 @@
       <div class="downloads">
         {% for d in result.downloads %}<a class="dl" href="/files/{{ d.name }}?download=1">הורדת {{ d.kind }}</a>{% endfor %}
       </div>
+      {% if result.links %}<p class="small">להמשיך עם הפלטה בחדר הפלטות:
+        {% for l in result.links %}<a class="dl small" href="{{ l.href }}">{{ l.label }}</a> {% endfor %}</p>{% endif %}
       {{ email_box(result.downloads | map(attribute="name") | list, tool.title) }}
       {% for r in result.simplified %}
       <table class="stats">
