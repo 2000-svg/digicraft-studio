@@ -56,6 +56,7 @@ _ICON = {
     "words": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h2v2H7zM11 7h2v2h-2zM9 9h2v2H9zM7 11h2v2H7zM9 13h2v2H9zM11 15h2v2h-2zM15 7h2v10h-2z"/>',
     "sand": '<circle cx="5" cy="12" r="1.6"/><circle cx="9" cy="7" r="1.3"/><circle cx="9" cy="17" r="1.3"/><circle cx="13" cy="12" r="1.1"/><circle cx="16.5" cy="8" r=".9"/><circle cx="17" cy="15.5" r=".8"/><circle cx="20.5" cy="11" r=".6"/><circle cx="21" cy="18" r=".5"/><path d="M5 12 9 7M5 12l4 5M9 7l4 5"/>',
     "colors": '<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="9.5" y="4" width="5" height="16" rx="1.5"/><rect x="16" y="4" width="5" height="16" rx="1.5"/><path d="M3 9h5M9.5 13h5M16 16h5"/>',
+    "weave": '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 3v18M12 3v18M17 3v18"/><path d="M3 8h4m5 0h5M7 13h5m5 0h4M3 18h4m5 0h5"/>',
     "helpers": '<path d="M14.5 6.5a4 4 0 0 0-5.3 5.3L3.5 17.5a1.4 1.4 0 0 0 2 2l5.7-5.7a4 4 0 0 0 5.3-5.3l-2.4 2.4-2-2 2.4-2.4Z"/>',
 }
 
@@ -71,6 +72,7 @@ CATEGORIES = [
     {"slug": "laser", "title": "לייזר וחריטה", "machine": "AtomStack", "desc": "קווים וקטוריים לחריטה ולחיתוך"},
     {"slug": "print", "title": "דפוס ואריזה", "machine": "", "desc": "גזרות אריזה וסימני הדפסה"},
     {"slug": "graphics", "title": "גרפיקה וניסויים", "machine": "", "desc": "אפקטים, קולאז' וטיפוגרפיה"},
+    {"slug": "weave", "title": "אריגה בנול", "machine": "נול רידג'יד הדל", "desc": "כמה חוט צריך, תכנון פסים ומשבצות בצבעי הפלטה, ומתמונה לדוגמת אריגה"},
     {"slug": "draw", "title": "סדנת ציור", "machine": "", "desc": "מציירים ביד על המסך ומקבלים קובץ למכונה"},
     {"slug": "words", "title": "סכמות מילים", "machine": "", "desc": "מילים ומספרים כמשבצות: צבעים וצורות, ASCII, רקמת צלב וכרטיס סריגה"},
     {"slug": "sand", "title": "חדר חול", "machine": "", "desc": "תמונות שמתפרקות לנקודות ומתאספות מחדש: קבצים ללייזר ולהדפסה, וסרטון לאינסטגרם"},
@@ -124,6 +126,14 @@ STUDIO_MODES = [
      "האם טקסט קריא על כל רקע, איך הפלטה נראית לעיוורי צבעים, והאם יש מספיק הבדל בין בהיר לכהה (חשוב לחריטה ולשחור־לבן)"),
     ("palette-library", "library", "הפלטות שלי",
      "כל הפלטות ששמרת, עם שם. פותחים, משנים ושומרים שוב"),
+]
+WEAVE_MODES = [
+    ("weave-calc", "calc", "מחשבון חוטים לנול",
+     "מכניסים את גודל הבד ואת המסרק (DPI), ומקבלים כמה חוטי שתי, כמה מטר חוט וכמה פקעות לקנות. עם הסבר איך הנול עובד"),
+    ("weave-plaid", "plaid", "מתכנן פסים ומשבצות",
+     "בונים פסים או משבצות בצבעי הפלטה שלך ורואים את הבד לפני שאורגים. יוצא סדר החוטים לשתי ולערב וכמה חוט מכל צבע"),
+    ("weave-picture", "picture", "מתמונה לדוגמת אריגה",
+     "תמונה הופכת לרשת צבעים לפי המסרק והגודל, לשטיח קיר או לטפסטרי. עם מקרא, ספירה וכמה חוט מכל צבע"),
 ]
 PALETTE_LIB_FILE = "palettes.json"
 PALETTE_LIB_MAX = 200
@@ -367,6 +377,12 @@ def build_catalog():
             "fn": None, "names": [], "fields": {}, "file_field": None, "image_optional": True,
             "basic": [], "advanced": [], "sample": f"samples/{slug}.jpg", "can_simplify": False,
             "handler": "palette_studio", "template": "palette_studio.html"}
+    for slug, mode, title, desc in WEAVE_MODES:
+        tools[slug] = {
+            "slug": slug, "category": "weave", "title": title, "desc": desc, "mode": mode,
+            "fn": None, "names": [], "fields": {}, "file_field": None, "image_optional": True,
+            "basic": [], "advanced": [], "sample": f"samples/{slug}.jpg", "can_simplify": False,
+            "handler": "weaving", "template": "weaving.html"}
     tools[PALETTE_SLUG] = tools.pop(PALETTE_SLUG)   # בחדר הפלטות: אחרי ארבעת הכלים
     return tools
 
@@ -795,6 +811,8 @@ def _extra_ctx(tool):
         return {"tw": typewriter.client_config()}
     if tool.get("handler") == "palette_studio":
         return {"studio_tools": [t for t in _tools_in("colors") if t.get("handler") == "palette_studio"]}
+    if tool.get("handler") == "weaving":
+        return {"weave_tools": _tools_in("weave")}
     return {}
 
 
@@ -1663,7 +1681,7 @@ async def tool_run(request: Request, slug: str, image: UploadFile | None = File(
         return await _run_palette(request, tool, image, form)
     if tool.get("handler") == "flat_sketch":
         return await _run_flat_sketch(request, tool, image, form)
-    if tool.get("handler") in ("relief_brush", "sand_video", "palette_studio"):
+    if tool.get("handler") in ("relief_brush", "sand_video", "palette_studio", "weaving"):
         return RedirectResponse(f"/tool/{slug}", status_code=303)
     if tool.get("handler") in ("sand_dots", "sand_drift"):
         return await _run_sand(request, tool, image, form)
