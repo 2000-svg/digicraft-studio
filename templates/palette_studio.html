@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% block title %}{{ tool.title }} · DigiCraft Studio{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/palette_studio.css">{% endblock %}
+{% block body %}
+<a class="back" href="/room/{{ tool.category }}">→ חזרה לחדר</a>
+<h1>{{ tool.title }}</h1>
+<p class="muted">{{ tool.desc }}</p>
+<nav class="chips ps-tabs" aria-label="כלי הפלטה">
+  {% for t in studio_tools %}<a href="/tool/{{ t.slug }}"{% if t.slug == tool.slug %} aria-current="page"{% endif %}>{{ t.title }}</a>{% endfor %}
+  <a href="/tool/palette" id="to-match">חוטים, פילמנט וקבצים ←</a>
+</nav>
+
+<div id="ps" data-mode="{{ tool.mode }}" data-csrf="{{ csrf }}" data-max="16">
+  <section class="card ps-bar" aria-label="הפלטה">
+    <div class="ps-bar-head">
+      <h2>הפלטה <span id="pal-name" class="muted small"></span></h2>
+      <div class="ps-actions">
+        <button type="button" class="btn" id="undo" disabled title="Ctrl+Z">ביטול</button>
+        <button type="button" class="btn" id="copy">העתקת הקודים</button>
+      </div>
+    </div>
+    <div class="ps-strip" id="strip"></div>
+    <div class="ps-row">
+      <label class="ps-inline">הדבקת קודים או קישור Coolors
+        <input id="codes" dir="ltr" placeholder="#B0173A #A1716E …" maxlength="400"></label>
+      <button type="button" class="btn" id="codes-go">טעינה</button>
+    </div>
+    <div class="ps-row" id="save-row">
+      <label class="ps-inline">שם לפלטה
+        <input id="save-name" maxlength="60" placeholder="למשל: שקיעה בים"></label>
+      <button type="button" class="btn" id="save">שמירה בספרייה</button>
+      <button type="button" class="btn" id="save-new" hidden>שמירה כפלטה חדשה</button>
+      <span class="small" id="save-msg" role="status"></span>
+    </div>
+  </section>
+
+  {% if tool.mode == "build" %}
+  <section class="card ps-panel">
+    <h2>מאיזה צבע מתחילים</h2>
+    <div class="ps-row">
+      <label class="field color">צבע בסיס<input type="color" id="base" value="#B0173A"></label>
+      <label class="field">כמה צבעים
+        <span class="range"><input type="range" id="count" min="2" max="10" step="1" value="5"><output>5</output></span></label>
+    </div>
+    <h2>איזה סוג התאמה</h2>
+    <div class="seg" id="harmony">
+      <label><input type="radio" name="harmony" value="analog" checked><span>שכנים (רגוע)</span></label>
+      <label><input type="radio" name="harmony" value="mono"><span>גוון אחד, בהיר עד כהה</span></label>
+      <label><input type="radio" name="harmony" value="comp"><span>משלים (ניגוד חזק)</span></label>
+      <label><input type="radio" name="harmony" value="split"><span>משלים מפוצל</span></label>
+      <label><input type="radio" name="harmony" value="triad"><span>משולש</span></label>
+      <label><input type="radio" name="harmony" value="square"><span>ריבוע (4 גוונים)</span></label>
+      <label><input type="radio" name="harmony" value="muted"><span>עדין ומעושן</span></label>
+      <label><input type="radio" name="harmony" value="random"><span>הפתעה</span></label>
+    </div>
+    <div class="ps-row">
+      <button type="button" class="primary" id="gen">יצירת פלטה</button>
+      <button type="button" class="btn" id="shuffle" title="מקש רווח">ערבוב (רווח)</button>
+      <span class="btn file-btn">צבעים מתמונה<input type="file" id="from-img" accept="image/*"></span>
+    </div>
+    <p class="muted small">לוחצים על המנעול כדי לשמור צבע שאהבת. "ערבוב" מחליף רק את הצבעים הפתוחים. לחיצה על צבע פותחת בוחר צבע.</p>
+    <div class="ps-wheel-wrap"><svg id="wheel" viewBox="-110 -110 220 220" aria-label="גלגל הצבעים"></svg>
+      <p class="muted small">גלגל הצבעים: איפה כל צבע נמצא. במרכז = אפור, בשוליים = צבע חזק.</p></div>
+  </section>
+  {% elif tool.mode == "preview" %}
+  <section class="card ps-panel">
+    <div class="ps-row">
+      <button type="button" class="btn" id="roles">ערבוב תפקידים (מי רקע, מי קו, מי פרט)</button>
+      <button type="button" class="btn" id="roles-reset">סדר מקורי</button>
+    </div>
+    <div class="ps-mocks" id="mocks"></div>
+  </section>
+  <section class="card ps-panel">
+    <h2>צביעה מחדש של תמונה או SVG שלך</h2>
+    <p class="muted small">כל צבע בקובץ מוחלף בצבע מהפלטה. הכול קורה בדפדפן, שום דבר לא נשלח לשרת.</p>
+    <div class="ps-row">
+      <span class="btn file-btn">בחירת תמונה או SVG<input type="file" id="rc-file" accept="image/*,.svg"></span>
+      <div class="seg" id="rc-method">
+        <label><input type="radio" name="rc" value="near" checked><span>הצבע הכי קרוב</span></label>
+        <label><input type="radio" name="rc" value="light"><span>לפי בהירות (מהכהה לבהיר)</span></label>
+      </div>
+    </div>
+    <div id="rc-map" class="ps-map" hidden></div>
+    <div class="ps-compare" id="rc-out" hidden>
+      <figure><img id="rc-before" alt="המקור"><figcaption>המקור</figcaption></figure>
+      <figure><img id="rc-after" alt="בצבעי הפלטה"><figcaption>בצבעי הפלטה</figcaption></figure>
+    </div>
+    <div class="downloads ps-left" id="rc-dl" hidden><a class="dl" id="rc-save" href="#">הורדה</a></div>
+  </section>
+  {% elif tool.mode == "check" %}
+  <section class="card ps-panel">
+    <h2>סיכום</h2>
+    <ul class="ps-summary" id="summary"></ul>
+  </section>
+  <section class="card ps-panel">
+    <h2>טקסט על רקע: מה קריא?</h2>
+    <p class="muted small">כל שורה היא רקע, כל עמודה היא צבע הטקסט. המספר הוא יחס הניגודיות (התקן לאתרים, WCAG): 4.5 ומעלה קריא לטקסט רגיל, 3 מספיק רק לכותרות גדולות.</p>
+    <div class="table-wrap"><table class="ps-contrast" id="contrast"></table></div>
+  </section>
+  <section class="card ps-panel">
+    <h2>איך אחרים יראו את הפלטה</h2>
+    <p class="muted small">כ־1 מכל 12 גברים וכ־1 מכל 200 נשים רואים צבעים אחרת. כך הפלטה נראית להם, ובשחור־לבן (צילום, מכונת צילום, חריטה).</p>
+    <div id="vision"></div>
+  </section>
+  <section class="card ps-panel">
+    <h2>סולם בהירות</h2>
+    <p class="muted small">כל צבע לפי כמה הוא בהיר (0 = שחור, 100 = לבן). צבעים צמודים מדי בסולם ייראו אותו דבר בחריטת לייזר, בשחור־לבן ובסריגה בשני צבעים.</p>
+    <svg id="ladder" class="ps-ladder" viewBox="0 0 640 120" aria-label="סולם בהירות"></svg>
+  </section>
+  {% elif tool.mode == "library" %}
+  <section class="card ps-panel">
+    <h2>הפלטות השמורות</h2>
+    <p class="muted small" id="lib-empty" hidden>עוד אין פלטות שמורות. בונים פלטה למעלה, נותנים לה שם ולוחצים "שמירה בספרייה".</p>
+    <div class="ps-lib" id="lib"></div>
+    <p class="small" id="lib-msg" role="status"></p>
+  </section>
+  {% endif %}
+</div>
+<script src="/static/palette_studio.js"></script>
+{% endblock %}
