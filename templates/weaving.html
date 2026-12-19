@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block title %}{{ tool.title }} · DigiCraft Studio{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/weaving.css">{% endblock %}
+{% block body %}
+<a class="back" href="/room/{{ tool.category }}">→ חזרה לחדר</a>
+<h1>{{ tool.title }}</h1>
+<p class="muted">{{ tool.desc }}</p>
+<nav class="chips" aria-label="כלי האריגה">
+  {% for t in weave_tools %}<a href="/tool/{{ t.slug }}"{% if t.slug == tool.slug %} aria-current="page"{% endif %}>{{ t.title }}</a>{% endfor %}
+</nav>
+
+<div id="wv" data-mode="{{ tool.mode }}">
+  <section class="card wv-panel" aria-label="המסרק">
+    <h2>המסרק (Reed / Heddle)</h2>
+    <p class="muted small">המספר על המסרק הוא DPI: כמה חריצים וחורים יש בכל אינץ' (2.54 ס"מ). מסרק עבה (5) לחוט עבה, מסרק צפוף (12.5) לחוט דק. משותף לשלושת הכלים.</p>
+    <div class="seg" id="dpi">
+      {% for d in ["2.5", "5", "7.5", "8", "10", "12", "12.5", "15"] %}<label><input type="radio" name="dpi" value="{{ d }}"{% if d == "7.5" %} checked{% endif %}><span>{{ d }}</span></label>{% endfor %}
+      <label><input type="radio" name="dpi" value="custom"><span>אחר</span></label>
+    </div>
+    <div class="wv-row">
+      <label class="field" id="dpi-custom-wrap" hidden>DPI אחר<input type="number" id="dpi-custom" min="1" max="40" step="0.5" value="6"></label>
+      <label class="field">חוטים בכל חריץ וחור
+        <select id="per-dent"><option value="1">1 (רגיל)</option><option value="2">2 (בד צפוף יותר, אותו מסרק)</option></select></label>
+      <label class="field">ערב לכל אינץ' (PPI)
+        <span class="wv-hint-input"><input type="number" id="ppi" min="0" max="80" step="0.5" value="0" dir="ltr"><span class="small muted">0 = כמו השתי (בד מאוזן)</span></span></label>
+    </div>
+    <p class="wv-sett" id="sett" role="status"></p>
+  </section>
+
+  {% if tool.mode == "calc" %}
+  <section class="card wv-panel">
+    <h2>מה אורגים</h2>
+    <div class="wv-presets" id="presets">
+      <button type="button" class="btn" data-w="25" data-l="180" data-n="1" data-f="12">צעיף</button>
+      <button type="button" class="btn" data-w="40" data-l="70" data-n="2" data-f="0">2 מגבות מטבח</button>
+      <button type="button" class="btn" data-w="35" data-l="35" data-n="4" data-f="3">4 מפיות</button>
+      <button type="button" class="btn" data-w="30" data-l="50" data-n="1" data-f="15">שטיח קיר</button>
+      <button type="button" class="btn" data-w="15" data-l="15" data-n="3" data-f="2">3 דוגמיות לניסוי</button>
+    </div>
+    <div class="wv-row">
+      <label class="field">רוחב הבד המוגמר (ס"מ)<input type="number" id="width" min="2" max="200" step="0.5" value="25"></label>
+      <label class="field">אורך כל חתיכה (ס"מ, בלי פרנזים)<input type="number" id="length" min="2" max="1000" step="1" value="180"></label>
+      <label class="field">כמה חתיכות<input type="number" id="pieces" min="1" max="20" step="1" value="1"></label>
+      <label class="field">פרנזים בכל קצה (ס"מ)<input type="number" id="fringe" min="0" max="40" step="0.5" value="12"></label>
+    </div>
+    <details>
+      <summary>הגדרות מתקדמות (ברירת המחדל מתאימה לרוב העבודות)</summary>
+      <div class="wv-row">
+        <label class="field">בזבוז הנול (ס"מ)<input type="number" id="waste" min="0" max="200" step="1" value="60">
+          <span class="small muted">החלק שקשור לקורות ולא נארג. בנול רידג'יד הדל בערך 45 עד 60</span></label>
+        <label class="field">התכווצות באורך בזמן האריגה (%)<input type="number" id="takeup" min="0" max="40" step="1" value="10">
+          <span class="small muted">השתי עולה ויורד מעל הערב, אז הוא "מתקצר"</span></label>
+        <label class="field">היצרות ברוחב (%)<input type="number" id="drawin" min="0" max="40" step="1" value="10">
+          <span class="small muted">הערב מושך את השוליים פנימה</span></label>
+        <label class="field">התכווצות בכביסה (%)<input type="number" id="shrink" min="0" max="40" step="1" value="10">
+          <span class="small muted">צמר מתכווץ יותר, כותנה ופשתן פחות</span></label>
+        <label class="field">רוחב האריגה המקסימלי של הנול (ס"מ)<input type="number" id="loom" min="10" max="200" step="1" value="40"></label>
+        <label class="field">כמה מטר יש בפקעת<input type="number" id="skein-m" min="1" max="5000" step="1" value="100"></label>
+        <label class="field">כמה גרם שוקלת פקעת<input type="number" id="skein-g" min="1" max="1000" step="1" value="50"></label>
+      </div>
+    </details>
+  </section>
+  <section class="card wv-panel" aria-live="polite">
+    <h2>התוצאה</h2>
+    <div class="wv-warn" id="warn" hidden></div>
+    <div class="wv-big" id="big"></div>
+    <figure class="wv-diagram"><svg id="diagram" viewBox="0 0 640 210" aria-label="איך מתחלק אורך השתי"></svg>
+      <figcaption class="small muted">איך מתחלק אורך השתי: מהקורה האחורית (מימין) לקורה הקדמית.</figcaption></figure>
+    <table class="stats wv-table" id="table"></table>
+    <div class="downloads wv-left">
+      <button type="button" class="dl" id="copy">העתקת הסיכום</button>
+      <a class="dl" id="dl-txt" href="#" download="weaving-plan.txt">הורדה כקובץ טקסט</a>
+      <a class="dl" href="/tool/weave-plaid">להמשיך לתכנון פסים ←</a>
+    </div>
+  </section>
+  <section class="card wv-panel">
+    <h2>איזה מסרק מתאים לחוט שלי?</h2>
+    <p class="muted small">מלפפים את החוט סביב סרגל, צמוד אבל בלי למתוח ובלי חפיפה, וסופרים כמה ליפופים נכנסים באינץ' (2.54 ס"מ). זה WPI. לאריגה רגילה (פשוטה) מתאים מסרק של בערך חצי מזה.</p>
+    <div class="wv-row">
+      <label class="field">ליפופים באינץ' (WPI)<input type="number" id="wpi" min="2" max="60" step="1" value="14"></label>
+      <p class="wv-wpi" id="wpi-out"></p>
+    </div>
+  </section>
+  <section class="card wv-panel wv-learn">
+    <h2>איך נול רידג'יד הדל עובד</h2>
+    <ol>
+      <li><b>שתי (Warp)</b>: החוטים הארוכים שנמתחים לאורך הנול, מהקורה האחורית לקדמית. הם השלד של הבד.</li>
+      <li><b>ערב (Weft)</b>: החוט שעובר לרוחב, הלוך ושוב, בעזרת בוטש (Shuttle).</li>
+      <li><b>המסרק</b>: לוח עם חריצים וחורים לסירוגין. חוט אחד עובר בכל חריץ, וחוט אחד בכל חור. הוא גם מסדר את המרווחים וגם מהדק את הערב.</li>
+      <li><b>הרמה והורדה</b>: כשמרימים את המסרק, החוטים שבחורים עולים והחוטים שבחריצים נשארים. נפתח "פה" (Shed) שמעבירים בו את הבוטש. מורידים את המסרק, ועכשיו החוטים שבחורים למטה. כך יוצאת אריגה פשוטה: מעל אחד, מתחת לאחד.</li>
+      <li><b>DPI ו-EPI</b>: DPI הוא כמה חריצים וחורים באינץ' במסרק. EPI הוא כמה חוטי שתי באינץ' בבד. עם חוט אחד בכל חריץ וחור, הם שווים.</li>
+      <li><b>PPI</b>: כמה פעמים הערב עובר באינץ'. בבד מאוזן הוא כמו ה-EPI, ואז משבצות יוצאות ריבועיות.</li>
+      <li><b>הכנת שתי ישירה</b>: מעבירים לולאה של חוט דרך חריץ, ומותחים אותה עד יתד בקצה השולחן. כל לולאה נותנת 2 חוטים, ואחר כך אחד מהם עובר לחור שלידו. לכן מספר הלולאות הוא חצי ממספר החוטים.</li>
+    </ol>
+    <p class="small muted">המספרים כאן הם הערכה טובה לתכנון. לפני עבודה גדולה כדאי לארוג דוגמית קטנה, לכבס אותה ולמדוד כמה היא התכווצה.</p>
+  </section>
+
+  {% elif tool.mode == "plaid" %}
+  <section class="card wv-panel">
+    <h2>הצבעים</h2>
+    <div class="wv-row">
+      <label class="field">מאיפה הצבעים
+        <select id="pal-src"><option value="active">הפלטה הפעילה מחדר הפלטות</option><option value="site">צבעי האתר</option></select></label>
+      <a class="btn" href="/tool/palette-build">לבנות פלטה חדשה ←</a>
+    </div>
+    <div class="wv-swatches" id="pal"></div>
+  </section>
+  <section class="card wv-panel">
+    <h2>פסים</h2>
+    <div class="wv-presets" id="presets">
+      <button type="button" class="btn" data-p="stripes">פסים</button>
+      <button type="button" class="btn" data-p="gingham">משבצות גינגהם</button>
+      <button type="button" class="btn" data-p="tartan">טרטן</button>
+      <button type="button" class="btn" data-p="windowpane">חלון (קו דק)</button>
+      <button type="button" class="btn" data-p="gradient">מעבר צבעים</button>
+      <button type="button" class="btn" data-p="random">הפתעה</button>
+    </div>
+    <div class="wv-two">
+      <div>
+        <h3>שתי (לאורך)</h3>
+        <div class="wv-seq" id="warp-seq"></div>
+        <button type="button" class="btn" id="warp-add">+ פס</button>
+      </div>
+      <div>
+        <h3>ערב (לרוחב)</h3>
+        <label class="check"><input type="checkbox" id="weft-same" checked> כמו השתי (משבצות)</label>
+        <label class="check"><input type="checkbox" id="weft-solid"> צבע אחד בלבד (רק פסים לאורך)</label>
+        <div class="wv-seq" id="weft-seq"></div>
+        <button type="button" class="btn" id="weft-add">+ פס</button>
+      </div>
+    </div>
+    <label class="check"><input type="checkbox" id="mirror"> סימטרי: הסדר חוזר הפוך בכל חזרה (כמו בטרטן)</label>
+    <h3>אופן האריגה</h3>
+    <div class="seg" id="weave">
+      <label><input type="radio" name="weave" value="plain" checked><span>פשוטה (1/1) · כל נול</span></label>
+      <label><input type="radio" name="weave" value="basket"><span>סלסלה (2/2) · חוט כפול</span></label>
+      <label><input type="radio" name="weave" value="twill"><span>טוויל (2/2) · מקל איסוף או 2 מסרקים</span></label>
+    </div>
+    <div class="wv-row">
+      <label class="field">כמה חוטי שתי בסך הכול<input type="number" id="ends" min="4" max="1200" step="1" value="0">
+        <span class="small muted" id="ends-hint"></span></label>
+      <label class="field">כמה מעברי ערב לתצוגה<input type="number" id="picks" min="4" max="1500" step="1" value="0">
+        <span class="small muted">0 = ריבוע</span></label>
+      <label class="field">אורך השתי (מטר)<input type="number" id="warp-m" min="0.2" max="30" step="0.1" value="2.6">
+        <span class="small muted">מגיע מהמחשבון</span></label>
+      <label class="field">רוחב במסרק (ס"מ)<input type="number" id="reed-w" min="2" max="200" step="0.5" value="28"></label>
+    </div>
+  </section>
+  <section class="card wv-panel">
+    <div class="wv-bar">
+      <h2>כך ייראה הבד</h2>
+      <label class="field wv-zoom">הגדלה
+        <span class="range"><input type="range" id="zoom" min="1" max="12" step="1" value="4"><output>4</output></span></label>
+    </div>
+    <div class="wv-canvas"><canvas id="cloth" aria-label="תצוגת הבד"></canvas></div>
+    <table class="stats wv-table" id="table"></table>
+    <pre class="wv-order" id="order"></pre>
+    <div class="downloads wv-left">
+      <a class="dl" id="dl-png" href="#" download="weaving-plaid.png">תמונה PNG</a>
+      <a class="dl" id="dl-svg" href="#" download="weaving-plaid.svg">SVG (חזרה אחת)</a>
+      <a class="dl" id="dl-txt" href="#" download="weaving-plaid.txt">סדר החוטים (טקסט)</a>
+    </div>
+  </section>
+
+  {% elif tool.mode == "picture" %}
+  <section class="card wv-panel">
+    <h2>התמונה</h2>
+    <div class="wv-row">
+      <span class="btn file-btn">בחירת תמונה<input type="file" id="img" accept="image/*"></span>
+      <span class="small muted">הכול קורה בדפדפן, התמונה לא נשלחת לשרת.</span>
+    </div>
+    <div class="wv-row">
+      <label class="field">רוחב העבודה (ס"מ)<input type="number" id="pic-w" min="3" max="150" step="0.5" value="20"></label>
+      <label class="field">כמה צבעים
+        <span class="range"><input type="range" id="ncol" min="2" max="12" step="1" value="5"><output>5</output></span></label>
+      <label class="field">איזה צבעים
+        <select id="col-src"><option value="image">מהתמונה</option><option value="active">הפלטה הפעילה מחדר הפלטות</option><option value="site">צבעי האתר</option></select></label>
+    </div>
+    <h3>סוג האריגה</h3>
+    <div class="seg" id="kind">
+      <label><input type="radio" name="kind" value="tapestry" checked><span>טפסטרי: הערב מכסה את השתי</span></label>
+      <label><input type="radio" name="kind" value="balanced"><span>בד מאוזן: שתי וערב באותה צפיפות</span></label>
+    </div>
+    <p class="small muted" id="kind-note"></p>
+    <label class="check"><input type="checkbox" id="clean" checked> לנקות נקודות בודדות (קל יותר לארוג)</label>
+    <label class="check"><input type="checkbox" id="numbers"> מספרים על המשבצות (לרשת קטנה)</label>
+  </section>
+  <section class="card wv-panel" id="pic-out" hidden>
+    <div class="wv-bar">
+      <h2>דוגמת האריגה</h2>
+      <span class="small muted" id="grid-size"></span>
+    </div>
+    <div class="wv-canvas"><canvas id="chart" aria-label="דוגמת האריגה"></canvas></div>
+    <table class="stats wv-table" id="legend"></table>
+    <p class="small muted">אורגים מלמטה למעלה: שורה 1 היא השורה התחתונה. כל משבצת = חוט שתי אחד (או זוג בטפסטרי) ומעבר ערב אחד. קו עבה כל 10 משבצות.</p>
+    <div class="downloads wv-left">
+      <a class="dl" id="dl-png" href="#" download="weaving-chart.png">דוגמה PNG</a>
+      <a class="dl" id="dl-svg" href="#" download="weaving-chart.svg">דוגמה SVG</a>
+      <a class="dl" id="dl-txt" href="#" download="weaving-rows.txt">הוראות שורה־שורה</a>
+      <a class="dl" id="dl-csv" href="#" download="weaving-chart.csv">CSV</a>
+    </div>
+  </section>
+  {% endif %}
+</div>
+<script src="/static/weaving.js"></script>
+{% endblock %}
