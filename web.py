@@ -36,6 +36,7 @@ import relief_brush
 import sand
 import simplify
 import flat_sketch
+import stl_maker
 import wordgrid
 import typewriter
 import svg_read
@@ -111,6 +112,7 @@ TOOLS = [
 NO_SVG_TOOLS = {"relief"}
 SIMPLIFY_SLUG = "svg-simplify"
 PRINT3D_SLUG = "svg-to-3d"
+STL_SLUG = "to-stl"
 EMB_SLUG = "embroidery"
 EMB_CONVERT_SLUG = "embroidery-convert"
 PALETTE_SLUG = "palette"
@@ -254,6 +256,37 @@ def build_catalog():
         return {"name": name, "type": "choice", "label": label, "value": val,
                 "choices": [{"value": v, "label": l} for v, l in opts]}
 
+    # SVG או תמונה ל-STL אחד
+    ts = [choice("mode", "איזה גוף ליצור",
+                 [("flat", "הצורה עצמה, בגובה אחיד"),
+                  ("levels", "מדרגות: גובה אחר לכל צבע"),
+                  ("relief", "תבליט לפי בהיר וכהה (לצילום)")], "flat"),
+          rng("width_mm", "רוחב הציור (מ\"מ)", 10, 256, 1, 100),
+          rng("height_mm", "גובה הצורה (מ\"מ)", 0.4, 40, 0.2, 3),
+          choice("plate", "לוח בסיס",
+                 [("none", "בלי לוח"), ("outline", "לפי צורת הציור, עם שוליים"), ("rect", "מלבן")], "none"),
+          rng("plate_mm", "עובי לוח הבסיס (מ\"מ)", 0.4, 10, 0.2, 1.6),
+          rng("margin_mm", "שוליים של לוח הבסיס (מ\"מ)", 0, 20, 0.5, 3),
+          rng("n_colors", "מספר מדרגות מקסימלי (במצב מדרגות)", 2, 8, 1, 4),
+          choice("pick", "מה בולט",
+                 [("auto", "כל מה ששונה מהרקע, והכהה הכי גבוה"), ("dark", "רק החלקים הכהים"),
+                  ("light", "רק החלקים הבהירים, והבהיר הכי גבוה")], "auto"),
+          rng("grow_mm", "עיבוי קווים מכל צד (מ\"מ, 0 = בלי)", 0, 2, 0.1, 0),
+          rng("sensitivity", "כמה שונה מהרקע צריך להיות כדי להיכלל (%)", 4, 60, 1, 15),
+          {"name": "mirror", "type": "checkbox", "label": "תמונת מראה (לחותמת)", "value": False},
+          choice("detail", "רמת פירוט בתבליט", [("normal", "רגילה (קובץ קטן)"), ("high", "גבוהה (קובץ גדול יותר)")], "normal")]
+    tools[STL_SLUG] = {
+        "slug": STL_SLUG, "category": "print3d", "title": "SVG או תמונה ל־STL",
+        "desc": "מעלים SVG, PNG או JPG ומקבלים קובץ STL אחד, סגור ומוכן ל-Bambu Studio: צורה בגובה אחיד, מדרגה לכל צבע או תבליט",
+        "fn": None, "names": [], "fields": {f["name"]: f for f in ts},
+        "file_field": {"name": "design", "type": "file", "label": "ציור"},
+        "image_optional": False, "basic": ts[:4], "advanced": ts[4:],
+        "sample": f"samples/{STL_SLUG}.jpg", "can_simplify": False,
+        "accept": ".svg,image/svg+xml,image/*", "pick": "בחירת SVG או תמונה",
+        "hint": "SVG, PNG או JPG, עד 15MB · הכי טוב: ציור ברור על רקע חלק או שקוף",
+        "button": "יצירת STL", "handler": "to_stl",
+    }
+
     hoop = choice("hoop", "מכונה וחישוק (לבדיקה שהרקמה נכנסת)",
                   [("100x150", "המכונה של אבא (GRBL) · 10 × 15 ס\"מ"),
                    ("b70-L", "bernette b70 · חישוק L ‏26 × 16 ס\"מ"),
@@ -389,7 +422,7 @@ def build_catalog():
             "basic": [], "advanced": [], "sample": f"samples/{slug}.jpg", "can_simplify": False,
             "handler": "weaving", "template": "weaving.html"}
     tools[PALETTE_SLUG] = tools.pop(PALETTE_SLUG)   # בחדר הפלטות: אחרי ארבעת הכלים
-    return tools
+    return {STL_SLUG: tools.pop(STL_SLUG), **tools}  # ראשון בחדר ההדפסה
 
 
 def _add_sand_tools(tools, rng, choice):
@@ -1017,6 +1050,90 @@ async def _run_print3d(request, tool, upload, form):
            "values": values, "user": user, "file": os.path.basename(upload.filename or "")[:80]}
     JOBS[jid] = job
     threading.Thread(target=_print3d_job, args=(job, tool, values, text, user), daemon=True).start()
+    return RedirectResponse(f"/job/{jid}", status_code=303)
+
+
+def _stl_notes(out, values):
+    mode, notes = values["mode"], []
+    notes.append(f"גודל: \u2066{out['width']} × {out['depth']} × {out['height']}\u2069 מ\"מ (רוחב, עומק, גובה). הגוף סגור ומוכן להדפסה.")
+    if max(out["width"], out["depth"]) > 256:
+        notes.append("זה גדול ממשטח ההדפסה של ה-A1 (256 × 256 מ\"מ). הקטיני את הרוחב.")
+    if len(out["levels"]) > 1:
+        notes.append("גובה המדרגות, מהנמוכה לגבוהה: " + ", ".join(f"\u2066{c}\u2069 עד {z:.1f} מ\"מ" for z, c in out["levels"]) +
+                     ". להדפסה בכמה צבעים: ב-Bambu Studio מוסיפים החלפת פילמנט בגבהים האלה.")
+    elif mode == "levels":
+        notes.append("מצאתי בציור רק צבע אחד, אז יצאה מדרגה אחת.")
+    if out["pieces"] and out["pieces"] > 1:
+        notes.append(f"הגוף מורכב מ-{out['pieces']} חלקים נפרדים שלא מחוברים זה לזה. "
+                     "כדי שיצא חלק אחד, בחרי לוח בסיס מלבני.")
+    if out["thin"] > 0.03:
+        notes.append(f"כ-{max(1, round(out['thin'] * 100))}% מהשטח הוא קווים דקים מ-0.4 מ\"מ, שהפיה כנראה תדלג עליהם. "
+                     "אפשר להגדיל את הרוחב, או להוסיף עיבוי קווים בהגדרות המתקדמות.")
+    if mode == "relief" and values["plate"] == "none":
+        notes.append(f"מתחת לתבליט יש שכבה של {values['plate_mm']} מ\"מ בצורת הציור, כדי שהוא לא יהיה דק מדי.")
+    return notes
+
+
+def _to_stl_job(job, tool, values, tmpdir, path, user):
+    def progress(msg):
+        job["stage"] = msg
+        if time.time() - job["started"] > JOB_LIMIT_SECONDS:
+            raise TimeoutError("too slow")
+
+    job["stage"] = "ממתינה שהעבודה הקודמת תסתיים"
+    with _JOB_LOCK:
+        try:
+            job["started"] = time.time()
+            progress("קוראת את הקובץ")
+            os.makedirs(engines.HISTORY_DIR, exist_ok=True)
+            stem = os.path.join(engines.HISTORY_DIR, f"to_stl_{int(time.time() * 1000)}")
+            opts = dict(values, sensitivity=values["sensitivity"] / 100)
+            out = stl_maker.make(stl_maker.open_input(path), preview_path=stem + ".png", progress=progress, **opts)
+            with open(stem + ".stl", "wb") as fh:
+                fh.write(out.pop("stl"))
+            engines.save_to_history(user, tool["title"], png_path=stem + ".png", stl_path=stem + ".stl")
+            job["result"] = {
+                "png": os.path.basename(stem + ".png"),
+                "downloads": [{"name": os.path.basename(stem + ".stl"), "kind": "STL"}],
+                "simplified": [], "notes": _stl_notes(out, values),
+                "seconds": round(time.time() - job["started"], 1),
+            }
+            job["status"] = "done"
+        except TimeoutError:
+            job["error"] = "הקובץ כבד מדי לשרת. נסי ציור פשוט יותר."
+            job["status"] = "error"
+        except ValueError as ex:
+            known = (stl_maker.EMPTY, stl_maker.BAD_SVG, stl_maker.TOO_BUSY, photo.TOO_BIG)
+            if str(ex) not in known:
+                print(f"[DigiCraft] to-stl failed: {ex!r}")
+            job["error"] = str(ex) if str(ex) in known else "משהו השתבש ביצירה. נסי קובץ אחר או הגדרות אחרות."
+            job["status"] = "error"
+        except Exception as ex:
+            import traceback
+            traceback.print_exc()
+            job["error"] = ("לא הצלחתי ליצור STL מהקובץ. נסי קובץ אחר או הגדרות אחרות. "
+                            f"(פרט טכני: {type(ex).__name__}: {str(ex)[:120]})")
+            job["status"] = "error"
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+            out = None
+            photo.release_memory()
+
+
+async def _run_to_stl(request, tool, upload, form):
+    values = {name: _coerce(f, form.get(name)) for name, f in tool["fields"].items()}
+    tmpdir = tempfile.mkdtemp(prefix="dc_stl_")
+    path, err = await _save_upload(upload, SAND_IMAGE_EXT, tmpdir)
+    if err:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        return _page(request, "tool.html", tool=tool, values=values, result=None, error=err)
+    _clean_jobs()
+    jid = secrets.token_urlsafe(12)
+    user = current_user(request)
+    job = {"status": "running", "stage": "מתחילה", "started": time.time(), "slug": tool["slug"],
+           "values": values, "user": user, "file": os.path.basename(upload.filename or "")[:80]}
+    JOBS[jid] = job
+    threading.Thread(target=_to_stl_job, args=(job, tool, values, tmpdir, path, user), daemon=True).start()
     return RedirectResponse(f"/job/{jid}", status_code=303)
 
 
@@ -1714,6 +1831,8 @@ async def tool_run(request: Request, slug: str, image: UploadFile | None = File(
         return await _run_svg_simplify(request, tool, image, form)
     if tool.get("handler") == "print3d":
         return await _run_print3d(request, tool, image, form)
+    if tool.get("handler") == "to_stl":
+        return await _run_to_stl(request, tool, image, form)
     if tool.get("handler") == "embroidery":
         return await _run_embroidery(request, tool, image, form)
     if tool.get("handler") == "emb_convert":
