@@ -118,10 +118,50 @@ def _bezier(p0, ctrl, p3, eps):
     return out
 
 
-def _parse_path(d, eps):
+_ARC = re.compile(r"[\s,]*".join([r"([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)"] * 3 + [r"([01])"] * 2 +
+                             [r"([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)"] * 2))
+
+
+def _space_arcs(d):
+    """דגלי הקשת יכולים להיכתב צמודים ("0 01.5 3"); מפרידים אותם כדי שיהיו מספרים נפרדים."""
+    return re.sub(r"([Aa])([^A-Za-df-z]*)", lambda m: m.group(1) + " " + _ARC.sub(r"\1 \2 \3 \4 \5 \6 \7 ", m.group(2)), d)
+
+
+def _arc(p0, a, p1, eps):
+    """קשת אליפטית -> נקודות (נוסחאות המעבר למרכז מתקן SVG, נספח B)."""
+    rx, ry, phi, large, sweep = abs(a[0]), abs(a[1]), math.radians(a[2]), bool(a[3]), bool(a[4])
+    if p0 == p1:
+        return []
+    if rx == 0 or ry == 0:
+        return [p1]
+    c, s = math.cos(phi), math.sin(phi)
+    dx, dy = (p0[0] - p1[0]) / 2, (p0[1] - p1[1]) / 2
+    x1, y1 = c * dx + s * dy, -s * dx + c * dy
+    lam = (x1 / rx) ** 2 + (y1 / ry) ** 2
+    if lam > 1:
+        rx, ry = rx * math.sqrt(lam), ry * math.sqrt(lam)
+    den = (rx * y1) ** 2 + (ry * x1) ** 2
+    k = math.sqrt(max(0.0, (rx * ry) ** 2 / den - 1)) * (-1 if large == sweep else 1)
+    cx1, cy1 = k * rx * y1 / ry, -k * ry * x1 / rx
+    cx, cy = c * cx1 - s * cy1 + (p0[0] + p1[0]) / 2, s * cx1 + c * cy1 + (p0[1] + p1[1]) / 2
+    t0 = math.atan2((y1 - cy1) / ry, (x1 - cx1) / rx)
+    dt = math.atan2((-y1 - cy1) / ry, (-x1 - cx1) / rx) - t0
+    if sweep and dt < 0:
+        dt += 2 * math.pi
+    elif not sweep and dt > 0:
+        dt -= 2 * math.pi
+    n = max(2, min(96, int(math.ceil(abs(dt) * math.sqrt(max(rx, ry) / max(8 * eps, 1e-9)))), int(abs(dt) * 6)))
+    out = []
+    for i in range(1, n):
+        t = t0 + dt * i / n
+        out.append((cx + rx * math.cos(t) * c - ry * math.sin(t) * s, cy + rx * math.cos(t) * s + ry * math.sin(t) * c))
+    return out + [p1]
+
+
+def _parse_path(d, eps, arcs=False):
     """קורא נתיב SVG מלא (מוחלט ויחסי, H/V, עקומות) ומחזיר תת-נתיבים כרשימות נקודות.
-    מחזיר None אם יש קשתות (A), כדי לא לעוות אותן."""
-    toks = _TOKEN.findall(d)
+    מחזיר None אם יש קשתות (A), כדי לא לעוות אותן; עם arcs=True הן הופכות לנקודות כמו עקומות."""
+    toks = _TOKEN.findall(_space_arcs(d) if arcs else d)
     subs, cur, nodes = [], None, 0
     x = y = sx = sy = 0.0
     last_ctrl, last_cmd = None, ""
@@ -133,7 +173,7 @@ def _parse_path(d, eps):
         elif cmd is None:
             return None
         up = cmd.upper()
-        if up == "A":
+        if up == "A" and not arcs:
             return None
         if up == "Z":
             if cur is not None:
@@ -171,6 +211,10 @@ def _parse_path(d, eps):
             elif up == "V":
                 nx, ny = x, a[0] + (y if rel else 0.0)
                 cur["pts"].append((nx, ny))
+                last_ctrl = None
+            elif up == "A":
+                nx, ny = a[5] + ox, a[6] + oy
+                cur["pts"] += _arc((x, y), a, (nx, ny), eps)
                 last_ctrl = None
             elif up in ("C", "S"):
                 if up == "C":

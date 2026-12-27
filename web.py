@@ -5,6 +5,8 @@ DigiCraft Studio: הממשק החדש.
 ההגדרות של כל כלי (סליידרים, בחירות, צבעים) נקראות אוטומטית מהממשק הישן,
 כך שאין שני מקומות לתחזק.
 """
+import asyncio
+import functools
 import hashlib
 import hmac
 import io
@@ -19,6 +21,7 @@ import zipfile
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -35,6 +38,7 @@ import simplify
 import flat_sketch
 import wordgrid
 import typewriter
+import svg_read
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
@@ -588,6 +592,22 @@ async def _release_after_work(request, call_next):
     return response
 
 
+_WORK_LOCK = threading.Lock()         # יצירה אחת בכל פעם, כדי ששתיים יחד לא יחרגו מהזיכרון של השרת
+
+
+def _in_background(handler):
+    """מריץ יצירה כבדה בתהליכון נפרד. בלי זה כל האתר לא עונה עד שהיא נגמרת, ו-Render עלול לחשוב שהוא קרס."""
+    @functools.wraps(handler)
+    async def wrapper(request: Request, **kwargs):
+        await request.form()          # את הטופס קוראים כאן, כי החיבור לדפדפן שייך ללולאה הראשית
+
+        def work():
+            with _WORK_LOCK:
+                return asyncio.run(handler(request, **kwargs))
+        return await run_in_threadpool(work)
+    return wrapper
+
+
 templates = Jinja2Templates(directory=os.path.join(ROOT, "templates"))
 templates.env.globals.update(categories=CATEGORIES, simplify_levels=SIMPLIFY_LEVELS)
 
@@ -881,10 +901,10 @@ async def _read_svg_upload(upload):
     if len(data) > MAX_UPLOAD_BYTES:
         return None, "הקובץ גדול מדי (עד 15MB)."
     try:
-        text = data.decode("utf-8-sig")
+        text = svg_read.decode(data)
     except UnicodeDecodeError:
-        return None, "לא הצלחתי לקרוא את הקובץ. ודאי שזה SVG רגיל (שמור כ-UTF-8)."
-    if "<svg" not in text:
+        return None, "לא הצלחתי לקרוא את הקובץ. ודאי שזה SVG רגיל."
+    if not re.search(r"<(\w+:)?svg\b", text):
         return None, "זה לא נראה כמו קובץ SVG."
     return text, None
 
@@ -904,6 +924,7 @@ def _preview_svg(svg_text, png):
 # עבודות "SVG להדפסת תלת־ממד" רצות ברקע: קובץ גדול יכול לקחת כמה דקות בשרת קטן,
 # ובלי זה הדפדפן נשאר תקוע על "יוצר…" בלי לדעת מה קורה (והשרת כולו לא עונה בינתיים).
 JOBS = {}
+TO_STL_SLUG = "to-stl"            # הכלי שעובד גם עם תמונות (אם הוא קיים באתר)
 _JOB_LOCK = threading.Lock()          # עבודה כבדה אחת בכל פעם, כדי לא לחרוג מהזיכרון של השרת
 JOB_LIMIT_SECONDS = int(os.environ.get("JOB_LIMIT_SECONDS", 20 * 60))
 
@@ -953,7 +974,7 @@ def _print3d_job(job, tool, values, text, user):
             if mode == "lines" and out["layers"] > 8 and out.get("fill_colors", 0) >= 4:
                 notes.append("הרבה שכבות. אם הציור בנוי משכבות צבע אחת מעל השנייה (כמו צל או עומק), נסי את האפשרות 'שכבות צבע מוערמות'.")
             if out["skipped"]:
-                notes.append(f"{out['skipped']} צורות עם transform דולגו. ב-Inkscape: לבחור הכול ואז Path ← Object to Path ושמירה מחדש.")
+                notes.append(f"{out['skipped']} צורות פגומות בקובץ דולגו.")
             job["result"] = {
                 "png": os.path.basename(png) if png else None,
                 "downloads": [{"name": os.path.basename(zip_path), "kind": "STL לכל שכבה (ZIP)"},
@@ -964,7 +985,9 @@ def _print3d_job(job, tool, values, text, user):
             }
             job["status"] = "done"
         except ValueError:
-            job["error"] = "לא מצאתי בקובץ צורות להדפסה."
+            job["error"] = svg_read.why_empty(text)
+            if TO_STL_SLUG in CATALOG and svg_read.elements(text)[1]["image"]:
+                job["error"] += f" או להעלות את אותו קובץ לכלי '{CATALOG[TO_STL_SLUG]['title']}', שיודע לעבוד גם עם תמונות."
             job["status"] = "error"
         except TimeoutError:
             job["error"] = (f"הקובץ כבד מדי לשרת (עבר יותר מ-{JOB_LIMIT_SECONDS // 60} דקות). "
@@ -1133,19 +1156,20 @@ async def _run_embroidery(request, tool, upload, form):
         notes = []
         try:
             if path.endswith(".svg"):
-                text = open(path, encoding="utf-8-sig", errors="replace").read()
-                if "<svg" not in text:
+                with open(path, "rb") as fh:
+                    text = svg_read.decode(fh.read())
+                if not re.search(r"<(\w+:)?svg\b", text):
                     return fail("זה לא נראה כמו קובץ SVG.")
                 pat, info = embroidery.from_svg(text, **common)
                 notes.append("כל צבע בציור הוא חוט נפרד. צורה ממולאת ← מילוי, קו דק ← תפר ריצה, קו עבה ← סאטן.")
                 if info["skipped"]:
-                    notes.append(f"{info['skipped']} צורות עם transform דולגו. ב-Inkscape: לבחור הכול ואז Path ← Object to Path ושמירה מחדש.")
+                    notes.append(f"{info['skipped']} צורות פגומות בקובץ דולגו.")
             else:
                 pat, info = embroidery.from_image(path, n_colors=int(values["n_colors"]),
                                                   skip_background=bool(values["skip_background"]), **common)
                 notes.append("התמונה צומצמה למעט צבעים, וכל צבע ממולא. לתוצאה נקייה יותר, עדיף SVG.")
         except ValueError:
-            return fail("לא מצאתי בקובץ צורות לרקמה.")
+            return fail(svg_read.why_empty(text) if path.endswith(".svg") else "לא מצאתי בתמונה צורות לרקמה.")
         except Exception as ex:
             import traceback
             traceback.print_exc()
@@ -1483,6 +1507,7 @@ async def palettes_delete(request: Request):
 
 
 @api.post("/tool/relief-brush/export")
+@_in_background
 async def relief_brush_export(request: Request, heights: UploadFile = File(...), png: UploadFile = File(...)):
     """מקבל מהדפדפן מפת גבהים ותמונה, ומחזיר קישורים ל-STL ול-PNG (ושומר בגלריה)."""
     if current_user(request) is None:
@@ -1572,6 +1597,7 @@ def _render_png(svg, png, max_dim=1400):
 
 
 @api.post("/tool/{slug}/preview")
+@_in_background
 async def word_preview(request: Request, slug: str):
     """תצוגה חיה בזמן ההקלדה: מחזיר SVG (וטקסט ל-ASCII) בלי לשמור כלום."""
     from fastapi.responses import JSONResponse
@@ -1676,6 +1702,7 @@ def _run_typewriter(request, tool, form):
 
 
 @api.post("/tool/{slug}", response_class=HTMLResponse)
+@_in_background
 async def tool_run(request: Request, slug: str, image: UploadFile | None = File(None)):
     if (r := _need_login(request)):
         return r
