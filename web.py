@@ -1050,7 +1050,7 @@ async def _run_print3d(request, tool, upload, form):
            "values": values, "user": user, "file": os.path.basename(upload.filename or "")[:80]}
     JOBS[jid] = job
     threading.Thread(target=_print3d_job, args=(job, tool, values, text, user), daemon=True).start()
-    return RedirectResponse(f"/job/{jid}", status_code=303)
+    return RedirectResponse(f"/job/{jid}?tool={tool['slug']}", status_code=303)
 
 
 def _stl_notes(out, values):
@@ -1134,17 +1134,19 @@ async def _run_to_stl(request, tool, upload, form):
            "values": values, "user": user, "file": os.path.basename(upload.filename or "")[:80]}
     JOBS[jid] = job
     threading.Thread(target=_to_stl_job, args=(job, tool, values, tmpdir, path, user), daemon=True).start()
-    return RedirectResponse(f"/job/{jid}", status_code=303)
+    return RedirectResponse(f"/job/{jid}?tool={tool['slug']}", status_code=303)
 
 
 @api.get("/job/{jid}", response_class=HTMLResponse)
-def job_status(request: Request, jid: str):
+def job_status(request: Request, jid: str, tool: str = ""):
     if (r := _need_login(request)):
         return r
     job = JOBS.get(jid)
     if not job or job["user"] != current_user(request):
-        tool = CATALOG[PRINT3D_SLUG]
-        return _page(request, "tool.html", tool=tool, values={}, result=None,
+        lost = CATALOG.get(tool)
+        if not lost or lost.get("template"):
+            lost = CATALOG[PRINT3D_SLUG]
+        return _page(request, "tool.html", tool=lost, values={}, result=None,
                      error="לא מצאתי את העבודה הזאת. אולי השרת הופעל מחדש באמצע. נסי להעלות שוב.")
     tool = CATALOG[job["slug"]]
     if job["status"] == "done":
