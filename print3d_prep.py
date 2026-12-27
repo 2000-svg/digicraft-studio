@@ -23,42 +23,11 @@ from shapely.strtree import STRtree
 from shapely.validation import make_valid
 
 import simplify
+import svg_read
 
 # צבעים שונים לכל שכבה (אותם צבעים כמו שכבות LightBurn, נוח גם ב-Bambu Studio)
 LAYER_COLORS = ["#0000FF", "#FF0000", "#00A000", "#D0A000", "#FF8000", "#00B0C0", "#FF00FF", "#7F7F7F",
                 "#0000A0", "#A00000", "#006000", "#A0A000", "#C06000", "#0080FF", "#A000A0", "#000000"]
-
-_ELEM = re.compile(r"<(path|polygon|polyline|rect|circle|ellipse|line)\b([^>]*)>", re.S)
-_ATTR = re.compile(r'([\w:-]+)\s*=\s*"([^"]*)"')
-
-
-def _css_classes(svg):
-    rules = {}
-    for block in re.findall(r"<style[^>]*>(.*?)</style>", svg, re.S):
-        block = re.sub(r"<!\[CDATA\[|\]\]>", "", block)
-        for sel, body in re.findall(r"([^{}]+)\{([^}]*)\}", block):
-            props = dict(p.split(":", 1) for p in body.split(";") if ":" in p)
-            props = {k.strip(): v.strip() for k, v in props.items()}
-            for s in sel.split(","):
-                s = s.strip()
-                if s.startswith("."):
-                    rules.setdefault(s[1:], {}).update(props)
-    return rules
-
-
-def _style(attrs, classes):
-    st = {}
-    for c in attrs.get("class", "").split():
-        st.update(classes.get(c, {}))
-    for k in ("fill", "stroke", "stroke-width", "fill-rule", "display"):
-        if k in attrs:
-            st[k] = attrs[k]
-    for p in attrs.get("style", "").split(";"):
-        if ":" in p:
-            k, v = p.split(":", 1)
-            st[k.strip()] = v.strip()
-    return st
-
 
 def _num(v, default=0.0):
     m = re.match(r"\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)", v or "")
@@ -68,7 +37,7 @@ def _num(v, default=0.0):
 def _rings(tag, a):
     """מחזיר (רשימת תת-נתיבים כנקודות, האם סגורים)."""
     if tag == "path":
-        parsed = simplify._parse_path(a.get("d", ""), 0.02)
+        parsed = simplify._parse_path(a.get("d", ""), 0.02, arcs=True)
         return [(s["pts"], s["closed"]) for s in parsed[0]] if parsed else []
     if tag in ("polygon", "polyline"):
         n = [float(x) for x in simplify._NUM.findall(a.get("points", ""))]
@@ -190,27 +159,20 @@ def stack_by_paint_order(shapes, colors):
 def read_shapes(svg, progress=None, colors=None):
     """כל הצורות בקובץ כגאומטריות shapely, ביחידות של הקובץ, לפי סדר הציור. מחזיר גם כמה אלמנטים דולגו.
     colors: רשימה אופציונלית שאליה נוסף הצבע של כל צורה (מילוי, או צבע הקו לקו)."""
-    classes = _css_classes(svg)
+    from shapely import affinity
     shapes, skipped = [], 0
-    body = re.sub(r"<defs\b.*?</defs>", "", svg, flags=re.S)
-    elems = list(_ELEM.finditer(body))
-    for n, m in enumerate(elems):
+    elems, _info = svg_read.elements(svg)
+    for n, (tag, a, st, matrix) in enumerate(elems):
         if progress and n % max(1, min(50, len(elems) // 20)) == 0:
             progress(f"קוראת את הצורות בקובץ ({n} מתוך {len(elems)})")
-        tag, raw = m.group(1), m.group(2)
-        a = dict(_ATTR.findall(raw))
-        if "transform" in a:
-            skipped += 1
-            continue
-        st = _style(a, classes)
-        if st.get("display") == "none":
-            continue
         fill = st.get("fill", "#000")  # ברירת המחדל של SVG היא מילוי שחור
         stroke = st.get("stroke", "none")
         sw = _num(st.get("stroke-width"), 1.0)
         filled = fill not in ("none", "transparent") and tag != "line"
         geoms = []
         rings = _rings(tag, a)
+        if not rings and tag == "path" and a.get("d", "").strip():
+            skipped += 1          # נתיב פגום
         if filled:
             polys = []
             for pts, _closed in rings:
@@ -228,6 +190,8 @@ def read_shapes(svg, progress=None, colors=None):
                     line = LineString(pts + ([pts[0]] if closed else []))
                     geoms.append((line.buffer(sw / 2, cap_style="round", join_style="round"), stroke))
         for g, col in geoms:
+            if matrix != svg_read.IDENTITY:
+                g = affinity.affine_transform(g, svg_read.for_shapely(matrix))
             g = g.buffer(0)
             if not g.is_empty and g.area > 0:
                 shapes.append(g)
@@ -323,7 +287,12 @@ progress: פונקציה אופציונלית שמקבלת משפט קצר על 
     allb = unary_union([s.envelope for s in shapes]).bounds
     area_all = (allb[2] - allb[0]) * (allb[3] - allb[1])
     # רקע: צורה אחת שמכסה את רוב הציור
-    keep = [i for i, s in enumerate(shapes) if s.area < 0.6 * area_all] or list(range(len(shapes)))
+    keep = [i for i, s in enumerate(shapes) if s.area < 0.6 * area_all]
+    if not keep:
+        info = svg_read.elements(svg)[1]
+        if info["text"] or info["image"]:
+            raise ValueError("only a background")     # הציור עצמו הוא טקסט או תמונה: עדיף הסבר מאשר לוח ריק
+        keep = list(range(len(shapes)))
     shapes, colors = [shapes[i] for i in keep], [colors[i] for i in keep]
     x0, y0, x1, y1 = unary_union([s.envelope for s, c in zip(shapes, colors) if not _is_white(c)]
                                  or [s.envelope for s in shapes]).bounds

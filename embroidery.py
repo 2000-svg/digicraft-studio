@@ -28,6 +28,7 @@ from shapely.validation import make_valid
 
 import photo
 import print3d_prep
+import svg_read
 
 # פורמטים שיוצאים מהכלי. כולם נפתחים ב-Embrilliance.
 FORMATS = [
@@ -80,22 +81,15 @@ def parse_color(v):
 
 def read_svg(svg):
     """מחזיר רשימת פריטים: {color, kind: 'fill'|'line', geom, width} ביחידות הקובץ, ומספר שדולגו."""
-    classes = print3d_prep._css_classes(svg)
     items, skipped = [], 0
-    body = re.sub(r"<defs\b.*?</defs>", "", svg, flags=re.S)
-    for m in print3d_prep._ELEM.finditer(body):
-        tag, raw = m.group(1), m.group(2)
-        a = dict(print3d_prep._ATTR.findall(raw))
-        if "transform" in a:
-            skipped += 1
-            continue
-        st = print3d_prep._style(a, classes)
-        if st.get("display") == "none" or st.get("visibility") == "hidden":
-            continue
+    for tag, a, st, matrix in svg_read.elements(svg)[0]:
+        first = len(items)
         fill = st.get("fill", "#000")
         stroke = st.get("stroke", "none")
         sw = print3d_prep._num(st.get("stroke-width"), 1.0)
         rings = print3d_prep._rings(tag, a)
+        if not rings and tag == "path" and a.get("d", "").strip():
+            skipped += 1          # נתיב פגום
         if fill not in ("none", "transparent") and tag != "line":
             g = None
             for pts, _closed in rings:
@@ -112,6 +106,12 @@ def read_svg(svg):
                     line = LineString(pts + ([pts[0]] if closed else []))
                     if line.length > 0:
                         items.append({"color": parse_color(stroke), "kind": "line", "geom": line, "width": sw})
+        if matrix != svg_read.IDENTITY:
+            scale = math.sqrt(abs(matrix[0] * matrix[3] - matrix[1] * matrix[2]))
+            for it in items[first:]:
+                it["geom"] = affinity.affine_transform(it["geom"], svg_read.for_shapely(matrix))
+                if it["kind"] == "line":
+                    it["width"] *= scale
     return items, skipped
 
 
