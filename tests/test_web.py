@@ -97,3 +97,25 @@ def test_hebrew_labels():
     assert web.hebrew_label("אריגת ז'קארד (Jacquard Weave)") == "אריגת ז'קארד"
     assert web.hebrew_label("Teletext Pattern (פסי שידור ורטרו CRT)") == "פסי שידור ורטרו CRT"
     assert web.hebrew_label("Dark Cyber / Acid Print") == "Dark Cyber / Acid Print"
+
+
+@pytest.mark.parametrize("slug", ["svg-to-3d", "to-stl"])
+def test_upload_again_from_job_page(client, slug):
+    """מדף התוצאה (/job/...) אפשר להעלות שוב: הטופס נשלח לכלי ולא לכתובת של העבודה."""
+    import re
+    import time
+    _login(client)
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 50"><path d="M5 5h20v20h-20z"/></svg>'
+    url = f"/tool/{slug}"
+    for _ in range(2):
+        r = client.post(url, files={"image": ("a.svg", svg, "image/svg+xml")})
+        for _ in range(100):
+            if 'http-equiv="refresh"' not in r.text:
+                break
+            time.sleep(0.1)
+            r = client.get(str(r.url))
+        assert r.status_code == 200 and r.url.path.startswith("/job/") and "/files/" in r.text
+        url = re.search(r'<form class="card panel"[^>]*action="([^"]+)"', r.text).group(1)
+        assert url == f"/tool/{slug}"
+    lost = client.get(f"/job/nope?tool={slug}").text
+    assert "לא מצאתי את העבודה" in lost and f'action="/tool/{slug}"' in lost
