@@ -26,6 +26,7 @@ from shapely.geometry import LineString, MultiLineString, Polygon
 from shapely.ops import unary_union
 from shapely.validation import make_valid
 
+import photo
 import print3d_prep
 
 # פורמטים שיוצאים מהכלי. כולם נפתחים ב-Embrilliance.
@@ -546,8 +547,7 @@ def _quantize(img, n_colors):
 def from_image(path, width_mm=90.0, angle=45.0, density=0.4, stitch_len=3.0, run_len=2.5, outline=True,
                n_colors=4, skip_background=True):
     from skimage import measure
-    img = Image.open(path)
-    img.load()
+    img = photo.open_photo(path)
     if img.mode in ("RGBA", "LA", "P"):
         img = img.convert("RGBA")
         bg = Image.new("RGBA", img.size, (255, 255, 255, 255))

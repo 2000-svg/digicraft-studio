@@ -16,6 +16,9 @@ import html as html_lib
 import smtplib
 from email.message import EmailMessage
 import re
+# לפני numpy: כל תהליכון חישוב שומר זיכרון משלו, ולשרת קטן אחד מספיק
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
 import gradio as gr
 import PIL.Image
 import PIL.ImageDraw
@@ -26,13 +29,15 @@ import numpy as np
 from skimage import measure
 from skimage.filters import gaussian
 
-try:
-    import google.generativeai as genai
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if api_key:
-        genai.configure(api_key=api_key)
-except Exception:
-    genai = None
+import photo
+
+genai = None
+if os.environ.get("GEMINI_API_KEY"):      # הספרייה תופסת כ-50MB, אז טוענים אותה רק כשיש מפתח
+    try:
+        import google.generativeai as genai
+        genai.configure(api_key=os.environ["GEMINI_API_KEY"])
+    except Exception:
+        genai = None
 
 # ==========================================
 # 1. מערכת משתמשים, אנליטיקס, שחזור סיסמה וארכיון 7 ימים
@@ -550,7 +555,7 @@ def find_closest_dmc(r, g, b):
 def ensure_clean_rgb(image_path):
     if not image_path:
         raise ValueError("לא נבחרה תמונה. אנא העלי קובץ תמונה.")
-    img = PIL.Image.open(image_path)
+    img = photo.open_photo(image_path)
     if img.mode in ('RGBA', 'LA') or (img.mode == 'P' and 'transparency' in img.info):
         alpha = img.convert('RGBA').split()[-1]
         bg = PIL.Image.new('RGB', img.size, (255, 255, 255))
@@ -1046,9 +1051,10 @@ def generate_pbr_and_stl(image_path, mesh_res, smooth_sigma, contrast_boost, inv
         if invert_map:
             img = PIL.ImageOps.invert(img)
 
+        k = img.width / photo.size(image_path)[0]      # כמה התמונה הוקטנה בפתיחה: ההחלקה וההצללה בפיקסלים של המקור
         hm_arr = np.array(img, dtype=np.float32) / 255.0
         if smooth_sigma > 0:
-            hm_arr = gaussian(hm_arr, sigma=smooth_sigma, preserve_range=True)
+            hm_arr = gaussian(hm_arr, sigma=smooth_sigma * k, preserve_range=True)
 
         hm_min, hm_max = hm_arr.min(), hm_arr.max()
         if hm_max > hm_min:
@@ -1064,7 +1070,7 @@ def generate_pbr_and_stl(image_path, mesh_res, smooth_sigma, contrast_boost, inv
         hm_img = PIL.Image.fromarray((hm_arr * 255).astype(np.uint8), mode='L')
         hm_img.save(hm_png_path, "PNG")
 
-        gy, gx = np.gradient(hm_arr * relief_height_mm)
+        gy, gx = np.gradient(hm_arr * relief_height_mm * k)
         nz = np.ones_like(hm_arr) * 0.35
         norm = np.sqrt(gx ** 2 + gy ** 2 + nz ** 2)
         lx, ly, lz = -0.55, -0.55, 0.62
@@ -1113,9 +1119,9 @@ def generate_contours(image_path, num_levels, blur_sigma, stroke_col, bg_col, la
                       current_user="guest"):
     try:
         img = ensure_clean_rgb(image_path).convert('L')
-        img_array = np.array(img)
-        smoothed = gaussian(img_array, sigma=blur_sigma, preserve_range=True)
-        height, width = smoothed.shape
+        width, height = photo.size(image_path)         # הקובץ נשאר ביחידות של התמונה המקורית
+        kx, ky = img.width / width, img.height / height
+        smoothed = gaussian(np.array(img, dtype=np.float32), sigma=blur_sigma * kx, preserve_range=True)
         layer_every = int(layer_every or 0)
         layered = layer_every > 0
 
@@ -1148,7 +1154,7 @@ def generate_contours(image_path, num_levels, blur_sigma, stroke_col, bg_col, la
                 step = max(1, len(contour) // 180)
                 pts = contour[::step]
                 if len(pts) >= 2:
-                    path_data = "M " + " L ".join([f"{c:.1f} {r:.1f}" for r, c in pts])
+                    path_data = "M " + " L ".join([f"{(c + 0.5) / kx - 0.5:.1f} {(r + 0.5) / ky - 0.5:.1f}" for r, c in pts])
                     svg_lines.append(f'<path d="{path_data}" stroke="{col}" stroke-width="1.6" fill="none"/>')
         if open_layer is not None:
             svg_lines.append('</g>')

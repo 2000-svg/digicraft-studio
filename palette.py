@@ -20,6 +20,8 @@ import PIL.ImageDraw
 import PIL.ImageFont
 from skimage.color import deltaE_ciede2000, rgb2lab
 
+import photo
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MAX_COLORS = 16
 MERGE_DE = 6.0          # שני צבעים קרובים מזה נחשבים אותו צבע
@@ -70,7 +72,7 @@ def _lab(rgbs):
 
 def from_image(path, n_colors=6):
     """k-means במרחב Lab (מה שהעין רואה). מחזיר [(hex, אחוז)] מהצבע הנפוץ לנדיר."""
-    img = PIL.Image.open(path)
+    img = photo.open_photo(path)
     img.thumbnail((220, 220))
     img = img.convert("RGBA")
     px = np.asarray(img).reshape(-1, 4)

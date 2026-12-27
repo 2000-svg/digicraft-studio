@@ -27,6 +27,7 @@ import app as engines
 import embroidery
 import mailer
 import palette
+import photo
 import print3d_prep
 import relief_brush
 import sand
@@ -577,6 +578,16 @@ def csrf_token(user):
 api = FastAPI(title="DigiCraft Studio", docs_url=None, redoc_url=None, openapi_url=None)
 api.mount("/static", StaticFiles(directory=os.path.join(ROOT, "static")), name="static")
 api.mount("/fonts", StaticFiles(directory=os.path.join(ROOT, "fonts")), name="fonts")
+
+
+@api.middleware("http")
+async def _release_after_work(request, call_next):
+    response = await call_next(request)
+    if request.method == "POST":
+        photo.release_memory()
+    return response
+
+
 templates = Jinja2Templates(directory=os.path.join(ROOT, "templates"))
 templates.env.globals.update(categories=CATEGORIES, simplify_levels=SIMPLIFY_LEVELS)
 
@@ -967,6 +978,8 @@ def _print3d_job(job, tool, values, text, user):
             job["status"] = "error"
         finally:
             job.pop("text", None)
+            text = out = None
+            photo.release_memory()
 
 
 async def _run_print3d(request, tool, upload, form):
@@ -1052,6 +1065,8 @@ async def _save_upload(upload, allowed, tmpdir):
     path = os.path.join(tmpdir, "upload" + ext)
     with open(path, "wb") as fh:
         fh.write(data)
+    if photo.too_big(path):
+        return None, photo.TOO_BIG
     return path, None
 
 
@@ -1303,8 +1318,7 @@ async def _sand_image(upload):
                 if img is None:
                     raise ValueError("svg")
             else:
-                img = Image.open(path)
-                img.load()
+                img = photo.open_photo(path)
             return img, None
         except Exception:
             return None, "לא הצלחתי לקרוא את התמונה. נסי PNG או JPG אחר."
@@ -1714,6 +1728,9 @@ async def tool_run(request: Request, slug: str, image: UploadFile | None = File(
                     path = os.path.join(tmpdir, "upload" + ext)
                     with open(path, "wb") as fh:
                         fh.write(data)
+                    del data
+                    if photo.too_big(path):
+                        return _page(request, "tool.html", tool=tool, values=values, result=None, error=photo.TOO_BIG)
                 elif not tool["image_optional"]:
                     return _page(request, "tool.html", tool=tool, values=values, result=None,
                                  error="צריך להעלות תמונה.")
