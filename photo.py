@@ -74,6 +74,8 @@ def open_photo(src, max_side=MAX_SIDE, transpose=False):
 
 
 try:
+    # כל תהליכון (thread) מקבל אזור זיכרון משלו שלא חוזר למערכת, והשרת תופח מעבודה לעבודה. שניים מספיקים.
+    ctypes.CDLL(None).mallopt(-8, 2)              # M_ARENA_MAX
     _malloc_trim = ctypes.CDLL(None).malloc_trim
 except (AttributeError, OSError, TypeError):      # לא לינוקס
     _malloc_trim = None
