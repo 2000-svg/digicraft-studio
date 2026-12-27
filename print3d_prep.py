@@ -394,26 +394,32 @@ progress: פונקציה אופציונלית שמקבלת משפט קצר על 
     # כל שכבה נכתבת ל-STL ומשתחררת מיד, כדי לא להחזיק את כל הגופים בזיכרון (בשרת קטן זה מה שהפיל את הכלי).
     # ה-STL המשותף נבנה מחיבור המשולשים של כל השכבות (STL בינארי: כותרת 80 בתים, מספר משולשים, 50 בתים לכל משולש).
     import struct
-    import trimesh
-    parts, bodies, n_tris = [], [], 0
+    # כל גוף הופך מיד למשולשים של STL: אלפי אובייקטים של trimesh יחד תופסים הרבה יותר מהקובץ עצמו.
+    parts, n_tris = [], 0
+    stl_all = bytearray(b"DigiCraft STL".ljust(80, b" ") + struct.pack("<I", 0))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        def add(name, meshes):
+        def add(name, body):
             nonlocal n_tris
-            data = trimesh.util.concatenate(meshes).export(file_type="stl")
-            z.writestr(f"{name}.stl", data)
-            n_tris += struct.unpack("<I", data[80:84])[0]
-            bodies.append(data[84:])
+            count = len(body) // 50
+            with z.open(f"{name}.stl", "w") as fh:
+                fh.write(b"DigiCraft STL".ljust(80, b" ") + struct.pack("<I", count))
+                fh.write(body)
+            n_tris += count
+            stl_all.extend(body)
             parts.append(name)
+
+        def body_of(mesh):
+            return mesh.export(file_type="stl")[84:]
 
         if base_mm > 0:
             plate = box(-margin_mm, -margin_mm, W + margin_mm, H + margin_mm)
-            add("base", [_extrude(plate, base_mm)])
+            add("base", body_of(_extrude(plate, base_mm)))
         for layer in range(n_layers):
             if progress:
                 progress(f"בונה גוף תלת־ממדי לשכבה {layer + 1} מתוך {n_layers}")
             h = step_mm * (layer + 1)
-            meshes = []
+            body = bytearray()
             for s, c in zip(shapes, color):
                 if c != layer:
                     continue
@@ -421,16 +427,14 @@ progress: פונקציה אופציונלית שמקבלת משפט קצר על 
                     if p.area > 0.01:
                         m = _extrude(p, h)
                         m.apply_translation([0, 0, base_mm])
-                        meshes.append(m)
-            if meshes:
-                add(f"layer_{layer + 1:02d}", meshes)
-            del meshes
+                        body += body_of(m)
+            if body:
+                add(f"layer_{layer + 1:02d}", body)
     stl_zip = buf.getvalue()
     del buf
-    stl_all = b"DigiCraft STL".ljust(80, b" ") + struct.pack("<I", n_tris) + b"".join(bodies)
-    del bodies
+    stl_all[80:84] = struct.pack("<I", n_tris)
     return {
-        "svg": svg_out, "stl": stl_all, "stl_zip": stl_zip, "parts": parts, "shapes": len(shapes), "layers": n_layers,
+        "svg": svg_out, "stl": bytes(stl_all), "stl_zip": stl_zip, "parts": parts, "shapes": len(shapes), "layers": n_layers,
         "conflicts": conflicts, "thickened": thin_before, "skipped": skipped,
         "fill_colors": len({c for c in colors if not _is_white(c)}),
         "width": round(W + 2 * margin_mm, 1), "height": round(H + 2 * margin_mm, 1),

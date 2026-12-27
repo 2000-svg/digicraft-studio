@@ -10,12 +10,13 @@
 import math
 
 import numpy as np
-from PIL import Image, ImageOps
 from scipy import ndimage as ndi
 from shapely import affinity
 from shapely.geometry import LineString, MultiLineString, MultiPolygon, Polygon, box
 from shapely.ops import unary_union
 from skimage import color, feature, filters, measure, morphology
+
+import photo
 
 MAX_SIDE = 1100            # עיבוד בגודל קבוע: מהיר בשרת הקטן, ומספיק לשרטוט
 DEFAULT_WIDTH_MM = 200     # כשלא יודעים את הגודל האמיתי
@@ -37,8 +38,7 @@ LAYER_NAMES = {"outline": "קו מתאר", "inner": "קווים פנימיים",
 
 def load_image(path):
     """מחזיר (RGB float 0..1, מסכת שקיפות או None), אחרי סיבוב לפי EXIF והקטנה."""
-    img = ImageOps.exif_transpose(Image.open(path))
-    img.thumbnail((MAX_SIDE, MAX_SIDE))
+    img = photo.open_photo(path, MAX_SIDE, transpose=True)
     alpha = None
     if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
         rgba = np.asarray(img.convert("RGBA"))

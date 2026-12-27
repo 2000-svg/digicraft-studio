@@ -14,6 +14,7 @@ import os
 from collections import Counter
 from xml.sax.saxutils import escape
 
+import photo
 import wordgrid_font as F
 
 MAX_CHARS = 160
@@ -388,13 +389,11 @@ def open_upload(data, filename, render_svg=None):
     if ext not in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"):
         raise ValueError("אפשר להעלות JPG, PNG או SVG.")
     try:
-        img = Image.open(io.BytesIO(data))
-        img.load()
-    except Exception:
+        return photo.open_photo(io.BytesIO(data))
+    except Exception as ex:
+        if str(ex) == photo.TOO_BIG or isinstance(ex, Image.DecompressionBombError):
+            raise ValueError(photo.TOO_BIG)
         raise ValueError("לא הצלחתי לפתוח את התמונה.")
-    if img.width * img.height > 40_000_000:
-        raise ValueError("התמונה גדולה מדי.")
-    return img
 
 
 # ------------------------------------------------------------------
